@@ -49,8 +49,9 @@ enum Tok {
 }
 
 fn lex(src: &str) -> Result<Vec<Tok>> {
-    const OPS: [&str; 17] =
-        ["&&", "||", "==", "!=", "<>", "<=", ">=", "=", "<", ">", "+", "-", "*", "/", "%", "!", "^"];
+    const OPS: [&str; 17] = [
+        "&&", "||", "==", "!=", "<>", "<=", ">=", "=", "<", ">", "+", "-", "*", "/", "%", "!", "^",
+    ];
     let chars: Vec<char> = src.chars().collect();
     let mut i = 0;
     let mut out = Vec::new();
@@ -96,7 +97,10 @@ fn lex(src: &str) -> Result<Vec<Tok>> {
             i += 1;
         } else {
             let rest: String = chars[i..chars.len().min(i + 2)].iter().collect();
-            let op = OPS.iter().find(|o| rest.starts_with(**o)).ok_or_else(|| anyhow!("unexpected '{c}'"))?;
+            let op = OPS
+                .iter()
+                .find(|o| rest.starts_with(**o))
+                .ok_or_else(|| anyhow!("unexpected '{c}'"))?;
             out.push(Tok::Op(op));
             i += op.len();
         }
@@ -205,7 +209,11 @@ impl Parser<'_> {
     }
 
     fn primary(&mut self) -> Result<Value> {
-        let tok = self.toks.get(self.pos).cloned().ok_or_else(|| anyhow!("unexpected end of expression"))?;
+        let tok = self
+            .toks
+            .get(self.pos)
+            .cloned()
+            .ok_or_else(|| anyhow!("unexpected end of expression"))?;
         self.pos += 1;
         match tok {
             Tok::Num(n) => Ok(Value::Num(n)),

@@ -1,9 +1,9 @@
 //! Reading and writing a board's stored device layout (the `.mfmc` content) over serial.
 
-use crate::board::{handshake, read_until, BoardInfo};
 use crate::board::defs;
 use crate::board::mfmc::BoardConfig;
 use crate::board::protocol::{cmd, encode, Decoder};
+use crate::board::{handshake, read_until, BoardInfo};
 use anyhow::{bail, Context, Result};
 use std::collections::VecDeque;
 use std::io::Write;
@@ -19,7 +19,10 @@ struct Link {
 }
 
 fn open(port: &str) -> Result<Link> {
-    let definition = defs::discover().into_iter().find(|p| p.port == port).and_then(|p| p.board);
+    let definition = defs::discover()
+        .into_iter()
+        .find(|p| p.port == port)
+        .and_then(|p| p.board);
     let conn = definition.map(|b| b.connection).unwrap_or_default();
     let mut sp = serialport::new(port, 115_200)
         .timeout(Duration::from_millis(50))
@@ -31,8 +34,20 @@ fn open(port: &str) -> Result<Link> {
     let mut reader = sp.try_clone().context("cannot clone serial port")?;
     let mut dec = Decoder::default();
     let attempts = if conn.extra_connection_retry { 4 } else { 2 };
-    let info = handshake(&mut reader, &mut sp, &mut dec, port, attempts, Duration::from_millis(1500))?;
-    Ok(Link { reader, writer: sp, dec, info })
+    let info = handshake(
+        &mut reader,
+        &mut sp,
+        &mut dec,
+        port,
+        attempts,
+        Duration::from_millis(1500),
+    )?;
+    Ok(Link {
+        reader,
+        writer: sp,
+        dec,
+        info,
+    })
 }
 
 /// Reads the board's identity and stored device layout.
@@ -73,7 +88,11 @@ pub fn write(port: &str, cfg: &BoardConfig) -> Result<BoardInfo> {
     let wire = cfg.to_wire()?;
     let mut link = open(port)?;
     if !cfg.module_type.is_empty() && cfg.module_type != link.info.kind {
-        bail!("config is for '{}' but the board on {port} is '{}'", cfg.module_type, link.info.kind);
+        bail!(
+            "config is for '{}' but the board on {port} is '{}'",
+            cfg.module_type,
+            link.info.kind
+        );
     }
     let w = &mut link.writer;
     send(w, cmd::RESET_CONFIG, &[])?;
@@ -84,9 +103,15 @@ pub fn write(port: &str, cfg: &BoardConfig) -> Result<BoardInfo> {
     send(w, cmd::SAVE_CONFIG, &[])?;
     let mut pending = VecDeque::new();
     // The firmware acknowledges with ConfigSaved; older builds may not, so verify by read-back instead.
-    read_until(&mut link.reader, &mut link.dec, &mut pending, cmd::CONFIG_SAVED, Duration::from_secs(3));
+    read_until(
+        &mut link.reader,
+        &mut link.dec,
+        &mut pending,
+        cmd::CONFIG_SAVED,
+        Duration::from_secs(3),
+    );
     if !cfg.module_name.is_empty() && cfg.module_name != link.info.name {
-        send(&mut link.writer, cmd::SET_NAME, &[cfg.module_name.clone()])?;
+        send(&mut link.writer, cmd::SET_NAME, std::slice::from_ref(&cfg.module_name))?;
         std::thread::sleep(Duration::from_millis(200));
     }
     drop(link);
@@ -94,7 +119,10 @@ pub fn write(port: &str, cfg: &BoardConfig) -> Result<BoardInfo> {
     std::thread::sleep(Duration::from_millis(1500));
     let (info, readback) = read(port)?;
     if readback.to_wire()? != wire {
-        bail!("verification failed: board reports '{}', expected '{wire}'", info.raw_config);
+        bail!(
+            "verification failed: board reports '{}', expected '{wire}'",
+            info.raw_config
+        );
     }
     Ok(info)
 }

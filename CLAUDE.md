@@ -11,6 +11,7 @@ Cargo comes from rustup; if `cargo` is not on PATH, run `source ~/.cargo/env` fi
 cargo build
 cargo test                      # unit tests live next to the code; fixtures in tests/fixtures/
 cargo clippy --all-targets
+cargo fmt
 cargo run -- validate tests/fixtures/zibo_mcp_xp11.mcc
 ```
 Runtime needs `libudev` (serialport) and, for `board-flash`, `avrdude`.
@@ -33,5 +34,5 @@ Runtime needs `libudev` (serialport) and, for `board-flash`, `avrdude`.
   for the whole file.
 - `samples/` and `tests/fixtures/` are real MobiFlight files kept byte-for-byte
   (`-text` in `.gitattributes`); don't reformat them.
-- Code is not yet `rustfmt`-clean and has a few clippy lints inherited from the original
-  port; avoid mixing mass reformatting into functional changes.
+- Keep `cargo fmt --check` (max_width 120, see `rustfmt.toml`) and
+  `cargo clippy --all-targets` clean.

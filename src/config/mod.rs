@@ -49,7 +49,12 @@ pub struct Output {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Modifier {
     Transformation(String),
-    Comparison { operand: String, value: String, if_value: String, else_value: String },
+    Comparison {
+        operand: String,
+        value: String,
+        if_value: String,
+        else_value: String,
+    },
     Interpolation(Vec<(f64, f64)>),
 }
 
@@ -57,7 +62,11 @@ pub enum Modifier {
 pub enum Display {
     /// Value only tracked (used by config references / preconditions).
     None,
-    Pin { pin: String, brightness: u8, pwm: bool },
+    Pin {
+        pin: String,
+        brightness: u8,
+        pwm: bool,
+    },
     Led {
         address: String,
         connector: u8,
@@ -68,7 +77,10 @@ pub enum Display {
         reverse: bool,
         brightness_ref: Option<String>,
     },
-    Lcd { address: String, lines: Vec<String> },
+    Lcd {
+        address: String,
+        lines: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,11 +143,17 @@ impl Project {
 pub fn load_any(path: &Path) -> Result<Import> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let text = text.trim_start_matches('\u{feff}');
-    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if text.trim_start().starts_with('<') {
         import_mcc(text, &name)
     } else if let Ok(project) = serde_json::from_str::<Project>(text) {
-        Ok(Import { project, warnings: vec![] })
+        Ok(Import {
+            project,
+            warnings: vec![],
+        })
     } else {
         import_mfproj(text)
     }
@@ -148,12 +166,30 @@ fn skip_note(warnings: &mut Vec<String>, name: &str, why: &str) {
 /// Splits `"MAX1:2"` into name + connector (1-based, default 1).
 fn normalize_led(d: Display) -> Display {
     match d {
-        Display::Led { address, digits, points, padding, padding_char, reverse, brightness_ref, .. } => {
+        Display::Led {
+            address,
+            digits,
+            points,
+            padding,
+            padding_char,
+            reverse,
+            brightness_ref,
+            ..
+        } => {
             let (name, connector) = match address.rsplit_once(':') {
                 Some((n, c)) if c.parse::<u8>().is_ok() => (n.to_string(), c.parse().unwrap()),
                 _ => (address, 1),
             };
-            Display::Led { address: name, connector, digits, points, padding, padding_char, reverse, brightness_ref }
+            Display::Led {
+                address: name,
+                connector,
+                digits,
+                points,
+                padding,
+                padding_char,
+                reverse,
+                brightness_ref,
+            }
         }
         other => other,
     }
@@ -170,11 +206,26 @@ mod tests {
     #[test]
     fn imports_real_xplane_mcc() {
         let imp = fixture("zibo_ovh_xp12.mcc");
-        let outputs = imp.project.items.iter().filter(|i| matches!(i.kind, ItemKind::Output(_))).count();
-        let inputs = imp.project.items.iter().filter(|i| matches!(i.kind, ItemKind::Input(_))).count();
+        let outputs = imp
+            .project
+            .items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::Output(_)))
+            .count();
+        let inputs = imp
+            .project
+            .items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::Input(_)))
+            .count();
         assert!(outputs > 5 && inputs > 20, "outputs={outputs} inputs={inputs}");
 
-        let yaw = imp.project.items.iter().find(|i| i.name == "Yaw Damper Switch").unwrap();
+        let yaw = imp
+            .project
+            .items
+            .iter()
+            .find(|i| i.name == "Yaw Damper Switch")
+            .unwrap();
         let ItemKind::Input(inp) = &yaw.kind else { panic!() };
         assert_eq!(inp.key, "INPUT_SR_1:29");
         assert_eq!(inp.actions["onPress"].expression, "0");
@@ -184,11 +235,25 @@ mod tests {
     #[test]
     fn imports_led_modules_and_modifiers() {
         let imp = fixture("zibo_mcp_xp11.mcc");
-        let crs = imp.project.items.iter().find(|i| i.name.contains("Captain's CRS")).unwrap();
+        let crs = imp
+            .project
+            .items
+            .iter()
+            .find(|i| i.name.contains("Captain's CRS"))
+            .unwrap();
         let ItemKind::Output(o) = &crs.kind else { panic!() };
         assert_eq!(o.dataref, "laminar/B738/autopilot/course_pilot");
         assert!(matches!(o.modifiers[0], Modifier::Comparison { .. }));
-        let Display::Led { address, connector, digits, padding_char, .. } = &o.display else { panic!() };
+        let Display::Led {
+            address,
+            connector,
+            digits,
+            padding_char,
+            ..
+        } = &o.display
+        else {
+            panic!()
+        };
         assert_eq!((address.as_str(), *connector, *padding_char), ("MAX1", 1, '0'));
         assert_eq!(digits, &[5, 6, 7]);
     }
@@ -196,7 +261,12 @@ mod tests {
     #[test]
     fn imports_encoders_and_precondition_refs() {
         let imp = fixture("zibo_efis_xp11.mcc");
-        let enc = imp.project.items.iter().find(|i| i.name.contains("MINS Encoder")).unwrap();
+        let enc = imp
+            .project
+            .items
+            .iter()
+            .find(|i| i.name.contains("MINS Encoder"))
+            .unwrap();
         let ItemKind::Input(inp) = &enc.kind else { panic!() };
         assert_eq!(inp.kind, InputKind::Encoder);
         assert_eq!(inp.actions.len(), 4);
@@ -226,7 +296,12 @@ mod tests {
             assert_eq!(back.project.items.len(), imp.project.items.len(), "{f}");
             for (a, b) in imp.project.items.iter().zip(&back.project.items) {
                 assert_eq!((&a.guid, &a.name, a.active), (&b.guid, &b.name, b.active));
-                assert_eq!(serde_json::to_string(&a.kind).unwrap(), serde_json::to_string(&b.kind).unwrap(), "{}", a.name);
+                assert_eq!(
+                    serde_json::to_string(&a.kind).unwrap(),
+                    serde_json::to_string(&b.kind).unwrap(),
+                    "{}",
+                    a.name
+                );
                 assert_eq!(a.preconditions.len(), b.preconditions.len());
             }
         }

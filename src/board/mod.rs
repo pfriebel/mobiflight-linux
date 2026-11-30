@@ -33,7 +33,11 @@ pub struct BoardInfo {
 impl BoardInfo {
     /// Matches the `"<name>/ <serial>"` controller id used by config files.
     pub fn matches_controller(&self, controller_serial: &str) -> bool {
-        let want = controller_serial.rsplit("/ ").next().unwrap_or(controller_serial).trim();
+        let want = controller_serial
+            .rsplit("/ ")
+            .next()
+            .unwrap_or(controller_serial)
+            .trim();
         !want.is_empty() && want == self.serial
     }
 }
@@ -41,10 +45,23 @@ impl BoardInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoardEvent {
     /// `key` is the device name, or `"<device>:<channel>"` for shift registers / multiplexers.
-    Button { board: usize, key: String, event: u32 },
-    Encoder { board: usize, key: String, event: u32 },
-    Debug { board: usize, text: String },
-    Disconnected { board: usize },
+    Button {
+        board: usize,
+        key: String,
+        event: u32,
+    },
+    Encoder {
+        board: usize,
+        key: String,
+        event: u32,
+    },
+    Debug {
+        board: usize,
+        text: String,
+    },
+    Disconnected {
+        board: usize,
+    },
 }
 
 /// Output side of a board, abstracted so the engine can be tested without hardware.
@@ -125,7 +142,10 @@ pub fn handshake<R: Read, W: Write>(
 
 impl Board {
     pub fn new(info: BoardInfo, writer: Box<dyn Write + Send>) -> Self {
-        Board { info, writer: Mutex::new(writer) }
+        Board {
+            info,
+            writer: Mutex::new(writer),
+        }
     }
 
     /// Opens `port`, performs the handshake and starts the reader thread.
@@ -148,7 +168,14 @@ impl Board {
         let mut writer = sp;
         let mut dec = Decoder::default();
         let attempts = if conn.extra_connection_retry { 4 } else { 2 };
-        let info = handshake(&mut reader, &mut writer, &mut dec, port, attempts, Duration::from_millis(1500))?;
+        let info = handshake(
+            &mut reader,
+            &mut writer,
+            &mut dec,
+            port,
+            attempts,
+            Duration::from_millis(1500),
+        )?;
 
         let board = Arc::new(Board::new(info, Box::new(writer)));
         std::thread::spawn(move || reader_loop(index, reader, dec, events));
@@ -191,7 +218,13 @@ impl BoardApi for Board {
         let (module, _) = self.device(Kind::LedSegment, name)?;
         self.send(
             cmd::SET_MODULE,
-            &[module.to_string(), sub_module.to_string(), value.into(), points.to_string(), mask.to_string()],
+            &[
+                module.to_string(),
+                sub_module.to_string(),
+                value.into(),
+                points.to_string(),
+                mask.to_string(),
+            ],
         )
     }
 
@@ -212,16 +245,27 @@ impl BoardApi for Board {
 fn to_events(board: usize, m: Message) -> Option<BoardEvent> {
     let num = |s: &String| s.trim().parse::<u32>().ok();
     match (m.id, m.args.as_slice()) {
-        (cmd::BUTTON_CHANGE, [name, state]) => {
-            Some(BoardEvent::Button { board, key: name.clone(), event: num(state)? })
-        }
-        (cmd::ENCODER_CHANGE, [name, pos]) => {
-            Some(BoardEvent::Encoder { board, key: name.clone(), event: num(pos)? })
-        }
+        (cmd::BUTTON_CHANGE, [name, state]) => Some(BoardEvent::Button {
+            board,
+            key: name.clone(),
+            event: num(state)?,
+        }),
+        (cmd::ENCODER_CHANGE, [name, pos]) => Some(BoardEvent::Encoder {
+            board,
+            key: name.clone(),
+            event: num(pos)?,
+        }),
         (cmd::INPUT_SHIFT_REGISTER_CHANGE | cmd::INPUT_MULTIPLEXER_CHANGE, [dev, ch, state]) => {
-            Some(BoardEvent::Button { board, key: format!("{dev}:{ch}"), event: num(state)? })
+            Some(BoardEvent::Button {
+                board,
+                key: format!("{dev}:{ch}"),
+                event: num(state)?,
+            })
         }
-        (cmd::DEBUG_PRINT, [text, ..]) => Some(BoardEvent::Debug { board, text: text.clone() }),
+        (cmd::DEBUG_PRINT, [text, ..]) => Some(BoardEvent::Debug {
+            board,
+            text: text.clone(),
+        }),
         _ => None,
     }
 }
@@ -294,8 +338,15 @@ mod tests {
             ErrorKind::TimedOut,
         );
         let mut w = Capture::default();
-        let info = handshake(&mut r, &mut w, &mut Decoder::default(), "/dev/ttyACM0", 1, Duration::from_millis(200))
-            .unwrap();
+        let info = handshake(
+            &mut r,
+            &mut w,
+            &mut Decoder::default(),
+            "/dev/ttyACM0",
+            1,
+            Duration::from_millis(200),
+        )
+        .unwrap();
         assert_eq!(info.serial, "SN-1");
         assert_eq!(info.devices.len(), 2);
         assert_eq!(w.0.lock().unwrap().as_slice(), b"9;12;");
@@ -304,7 +355,14 @@ mod tests {
     #[test]
     fn handshake_times_out() {
         let mut r = Script(Cursor::new(vec![]), ErrorKind::TimedOut);
-        let err = handshake(&mut r, &mut Capture::default(), &mut Decoder::default(), "p", 1, Duration::from_millis(30));
+        let err = handshake(
+            &mut r,
+            &mut Capture::default(),
+            &mut Decoder::default(),
+            "p",
+            1,
+            Duration::from_millis(30),
+        );
         assert!(err.is_err());
     }
 
@@ -324,14 +382,40 @@ mod tests {
     fn maps_input_events() {
         let (tx, rx) = channel();
         let mut dec = Decoder::default();
-        let r = Script(Cursor::new(b"7,Btn,0;6,Enc,2;29,SR,4,1;".to_vec()), ErrorKind::BrokenPipe);
+        let r = Script(
+            Cursor::new(b"7,Btn,0;6,Enc,2;29,SR,4,1;".to_vec()),
+            ErrorKind::BrokenPipe,
+        );
         let handle = std::thread::spawn(move || reader_loop(0, r, std::mem::take(&mut dec), tx));
-        let evs: Vec<_> = (0..3).map(|_| rx.recv_timeout(Duration::from_secs(1)).unwrap()).collect();
+        let evs: Vec<_> = (0..3)
+            .map(|_| rx.recv_timeout(Duration::from_secs(1)).unwrap())
+            .collect();
         drop(rx);
         let _ = handle.join();
-        assert_eq!(evs[0], BoardEvent::Button { board: 0, key: "Btn".into(), event: 0 });
-        assert_eq!(evs[1], BoardEvent::Encoder { board: 0, key: "Enc".into(), event: 2 });
-        assert_eq!(evs[2], BoardEvent::Button { board: 0, key: "SR:4".into(), event: 1 });
+        assert_eq!(
+            evs[0],
+            BoardEvent::Button {
+                board: 0,
+                key: "Btn".into(),
+                event: 0
+            }
+        );
+        assert_eq!(
+            evs[1],
+            BoardEvent::Encoder {
+                board: 0,
+                key: "Enc".into(),
+                event: 2
+            }
+        );
+        assert_eq!(
+            evs[2],
+            BoardEvent::Button {
+                board: 0,
+                key: "SR:4".into(),
+                event: 1
+            }
+        );
     }
 
     #[test]

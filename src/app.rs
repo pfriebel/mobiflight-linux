@@ -1,7 +1,7 @@
 //! Application wiring: connects boards + X-Plane and pumps events into the engine.
 
-use crate::board::{Board, BoardApi, BoardEvent};
 use crate::board::defs;
+use crate::board::{Board, BoardApi, BoardEvent};
 use crate::config::Project;
 use crate::engine::Engine;
 use crate::sim::xplane::{SimApi, SimEvent, XPlane};
@@ -57,7 +57,11 @@ impl App {
         });
 
         let targets: Vec<(String, Option<defs::Board>)> = if opts.ports.is_empty() {
-            defs::discover().into_iter().filter(|c| c.board.is_some()).map(|c| (c.port, c.board)).collect()
+            defs::discover()
+                .into_iter()
+                .filter(|c| c.board.is_some())
+                .map(|c| (c.port, c.board))
+                .collect()
         } else {
             opts.ports.iter().map(|p| (p.clone(), None)).collect()
         };
@@ -69,7 +73,13 @@ impl App {
             match Board::connect(&port, def.as_ref(), connected.len(), board_tx.clone()) {
                 Ok(b) => {
                     let i = b.info();
-                    notes.push(format!("{port}: {} '{}' {} ({} devices)", i.kind, i.name, i.serial, i.devices.len()));
+                    notes.push(format!(
+                        "{port}: {} '{}' {} ({} devices)",
+                        i.kind,
+                        i.name,
+                        i.serial,
+                        i.devices.len()
+                    ));
                     connected.push(b);
                 }
                 Err(e) => notes.push(format!("{port}: {e:#}")),
@@ -77,7 +87,14 @@ impl App {
         }
 
         let engine = Engine::new(project, connected.clone(), sim as Arc<dyn SimApi>);
-        Ok(App { engine, boards: connected, sim_connected: false, disconnected: vec![], startup_notes: notes, rx })
+        Ok(App {
+            engine,
+            boards: connected,
+            sim_connected: false,
+            disconnected: vec![],
+            startup_notes: notes,
+            rx,
+        })
     }
 
     /// Waits up to `timeout` for a message, then drains whatever else is queued.

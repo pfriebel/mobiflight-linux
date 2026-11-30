@@ -9,14 +9,24 @@ pub fn new_guid() -> String {
 }
 
 pub enum Target {
-    Pin { pin: String, pwm: bool },
+    Pin {
+        pin: String,
+        pwm: bool,
+    },
     /// MAX7219 module: `address` is the device name from the board, `connector` is 1-based.
-    Segments { address: String, connector: u8, digits: Vec<u8> },
+    Segments {
+        address: String,
+        connector: u8,
+        digits: Vec<u8>,
+    },
 }
 
 pub fn parse_target(pin: Option<&str>, pwm: bool, seg: Option<&str>, digits: &[u8]) -> Result<Target> {
     match (pin, seg) {
-        (Some(p), None) => Ok(Target::Pin { pin: p.to_string(), pwm }),
+        (Some(p), None) => Ok(Target::Pin {
+            pin: p.to_string(),
+            pwm,
+        }),
         (None, Some(s)) => {
             let (address, connector) = match s.rsplit_once(':') {
                 Some((a, c)) => (a.to_string(), c.parse().context("segment connector must be a number")?),
@@ -25,22 +35,28 @@ pub fn parse_target(pin: Option<&str>, pwm: bool, seg: Option<&str>, digits: &[u
             if digits.is_empty() {
                 bail!("--digits is required with --seg (e.g. --digits 0,1,2)");
             }
-            Ok(Target::Segments { address, connector, digits: digits.to_vec() })
+            Ok(Target::Segments {
+                address,
+                connector,
+                digits: digits.to_vec(),
+            })
         }
         _ => bail!("give exactly one of --pin or --seg"),
     }
 }
 
-pub fn output_item(
-    name: &str,
-    controller: &str,
-    dataref: &str,
-    target: Target,
-    transform: Option<&str>,
-) -> Item {
+pub fn output_item(name: &str, controller: &str, dataref: &str, target: Target, transform: Option<&str>) -> Item {
     let display = match target {
-        Target::Pin { pin, pwm } => Display::Pin { pin, brightness: 255, pwm },
-        Target::Segments { address, connector, digits } => Display::Led {
+        Target::Pin { pin, pwm } => Display::Pin {
+            pin,
+            brightness: 255,
+            pwm,
+        },
+        Target::Segments {
+            address,
+            connector,
+            digits,
+        } => Display::Led {
             address,
             connector,
             digits,
@@ -58,7 +74,9 @@ pub fn output_item(
         controller: controller.to_string(),
         kind: ItemKind::Output(Output {
             dataref: dataref.to_string(),
-            modifiers: transform.map(|e| vec![Modifier::Transformation(e.to_string())]).unwrap_or_default(),
+            modifiers: transform
+                .map(|e| vec![Modifier::Transformation(e.to_string())])
+                .unwrap_or_default(),
             display,
         }),
         preconditions: vec![],
@@ -68,13 +86,23 @@ pub fn output_item(
 
 /// Parses `EVENT=cmd:PATH` or `EVENT=set:PATH:EXPRESSION` (EXPRESSION defaults to `$`).
 pub fn parse_action(spec: &str) -> Result<(String, Action)> {
-    let (event, rest) = spec.split_once('=').context("expected EVENT=cmd:PATH or EVENT=set:PATH[:EXPR]")?;
+    let (event, rest) = spec
+        .split_once('=')
+        .context("expected EVENT=cmd:PATH or EVENT=set:PATH[:EXPR]")?;
     let (kind, rest) = rest.split_once(':').context("expected cmd:PATH or set:PATH[:EXPR]")?;
     let action = match kind {
-        "cmd" => Action { command: true, path: rest.to_string(), expression: "$".into() },
+        "cmd" => Action {
+            command: true,
+            path: rest.to_string(),
+            expression: "$".into(),
+        },
         "set" => {
             let (path, expr) = rest.split_once(':').unwrap_or((rest, "$"));
-            Action { command: false, path: path.to_string(), expression: expr.to_string() }
+            Action {
+                command: false,
+                path: path.to_string(),
+                expression: expr.to_string(),
+            }
         }
         other => bail!("unknown action kind '{other}' (use cmd or set)"),
     };
@@ -125,10 +153,15 @@ mod tests {
 
     #[test]
     fn built_items_survive_mfproj_export() {
-        let mut p = Project { name: "t".into(), items: vec![] };
+        let mut p = Project {
+            name: "t".into(),
+            items: vec![],
+        };
         let t = parse_target(None, false, Some("MAX1:2"), &[0, 1, 2]).unwrap();
-        p.items.push(output_item("Alt", "Board/ SN-1", "sim/alt", t, Some("$ / 10")));
-        p.items.push(input_item("Gear", "Board/ SN-1", "GearSw", false, &["onPress=cmd:sim/gear".into()]).unwrap());
+        p.items
+            .push(output_item("Alt", "Board/ SN-1", "sim/alt", t, Some("$ / 10")));
+        p.items
+            .push(input_item("Gear", "Board/ SN-1", "GearSw", false, &["onPress=cmd:sim/gear".into()]).unwrap());
         let back = crate::config::import_mfproj(&p.to_mfproj().to_string()).unwrap();
         assert!(back.warnings.is_empty(), "{:?}", back.warnings);
         assert_eq!(back.project.items.len(), 2);

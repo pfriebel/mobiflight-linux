@@ -4,7 +4,10 @@ use super::*;
 
 pub fn import_mcc(xml: &str, name: &str) -> Result<Import> {
     let doc = roxmltree::Document::parse(xml).context("invalid XML")?;
-    let mut project = Project { name: name.to_string(), items: vec![] };
+    let mut project = Project {
+        name: name.to_string(),
+        items: vec![],
+    };
     let mut warnings = Vec::new();
     for section in doc.root_element().children().filter(|n| n.is_element()) {
         let is_output = match section.tag_name().name() {
@@ -17,12 +20,20 @@ pub fn import_mcc(xml: &str, name: &str) -> Result<Import> {
                 continue; // legacy Arcaze entries
             };
             let text = |tag: &str| {
-                cfg.children().find(|n| n.has_tag_name(tag)).and_then(|n| n.text()).unwrap_or("").to_string()
+                cfg.children()
+                    .find(|n| n.has_tag_name(tag))
+                    .and_then(|n| n.text())
+                    .unwrap_or("")
+                    .to_string()
             };
             let description = text("description");
             let active = text("active").eq_ignore_ascii_case("true");
             let guid = cfg.attribute("guid").unwrap_or_default().to_string();
-            let result = if is_output { xml_output(settings) } else { xml_input(settings) };
+            let result = if is_output {
+                xml_output(settings)
+            } else {
+                xml_input(settings)
+            };
             match result {
                 Ok(Some((controller, kind))) => project.items.push(Item {
                     guid,
@@ -46,7 +57,10 @@ pub fn import_mcc(xml: &str, name: &str) -> Result<Import> {
 }
 
 fn xml_output(s: roxmltree::Node) -> Result<Option<(String, ItemKind)>> {
-    let source = s.children().find(|n| n.has_tag_name("source")).ok_or_else(|| anyhow!("no source"))?;
+    let source = s
+        .children()
+        .find(|n| n.has_tag_name("source"))
+        .ok_or_else(|| anyhow!("no source"))?;
     let stype = source.attribute("type").unwrap_or_default();
     if stype != "XplaneDataRef" {
         if source.attribute("Value").unwrap_or_default().is_empty() && source.attribute("path").is_none() {
@@ -84,7 +98,10 @@ fn xml_output(s: roxmltree::Node) -> Result<Option<(String, ItemKind)>> {
         }
     }
 
-    let d = s.children().find(|n| n.has_tag_name("display")).ok_or_else(|| anyhow!("no display"))?;
+    let d = s
+        .children()
+        .find(|n| n.has_tag_name("display"))
+        .ok_or_else(|| anyhow!("no display"))?;
     let a = |k: &str| d.attribute(k).unwrap_or_default().to_string();
     let controller = a("serial");
     let display = match d.attribute("type").unwrap_or_default() {
@@ -95,7 +112,15 @@ fn xml_output(s: roxmltree::Node) -> Result<Option<(String, ItemKind)>> {
             pwm: a("pinPwm").eq_ignore_ascii_case("true"),
         },
         "Display Module" => Display::Led {
-            address: format!("{}:{}", a("ledAddress"), if a("ledConnector").is_empty() { "1".into() } else { a("ledConnector") }),
+            address: format!(
+                "{}:{}",
+                a("ledAddress"),
+                if a("ledConnector").is_empty() {
+                    "1".into()
+                } else {
+                    a("ledConnector")
+                }
+            ),
             connector: 0,
             digits: split_nums(&a("ledDigits")),
             points: split_nums(&a("ledDecimalPoints")),
@@ -106,11 +131,22 @@ fn xml_output(s: roxmltree::Node) -> Result<Option<(String, ItemKind)>> {
         },
         "LcdDisplay" => Display::Lcd {
             address: a("address"),
-            lines: d.children().filter(|n| n.has_tag_name("line")).map(|n| n.text().unwrap_or("").to_string()).collect(),
+            lines: d
+                .children()
+                .filter(|n| n.has_tag_name("line"))
+                .map(|n| n.text().unwrap_or("").to_string())
+                .collect(),
         },
         other => bail!("display type '{other}' is not supported"),
     };
-    Ok(Some((controller, ItemKind::Output(Output { dataref, modifiers, display: normalize_led(display) }))))
+    Ok(Some((
+        controller,
+        ItemKind::Output(Output {
+            dataref,
+            modifiers,
+            display: normalize_led(display),
+        }),
+    )))
 }
 
 fn split_nums(s: &str) -> Vec<u8> {
@@ -128,13 +164,19 @@ fn xml_input(s: roxmltree::Node) -> Result<Option<(String, ItemKind)>> {
         "InputMultiplexer" => ("inputMultiplexer", InputKind::Button),
         other => bail!("input type '{other}' is not supported"),
     };
-    let node = s.children().find(|n| n.has_tag_name(container)).ok_or_else(|| anyhow!("no {container} node"))?;
+    let node = s
+        .children()
+        .find(|n| n.has_tag_name(container))
+        .ok_or_else(|| anyhow!("no {container} node"))?;
     let key = match node.attribute("ExtPin") {
         Some(pin) => format!("{dev_name}:{pin}"),
         None => dev_name,
     };
     let mut actions = BTreeMap::new();
-    for a in node.children().filter(|n| n.is_element() && n.tag_name().name().starts_with("on")) {
+    for a in node
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name().starts_with("on"))
+    {
         match a.attribute("type") {
             Some("XplaneInputAction") => {
                 actions.insert(
@@ -167,7 +209,11 @@ fn xml_preconditions(s: roxmltree::Node) -> Vec<Precondition> {
                 reference: a("ref"),
                 operand: a("operand"),
                 value: a("value"),
-                logic: if a("logic").is_empty() { "and".into() } else { a("logic") },
+                logic: if a("logic").is_empty() {
+                    "and".into()
+                } else {
+                    a("logic")
+                },
                 active: a("active").eq_ignore_ascii_case("true"),
             }
         })

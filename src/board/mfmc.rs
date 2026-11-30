@@ -14,12 +14,34 @@ const TYPE_LED_MODULE: u8 = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigDevice {
-    Button { name: String, pin: u32 },
-    Output { name: String, pin: u32 },
-    LedModule { name: String, model_type: u32, din_pin: u32, cls_pin: u32, clk_pin: u32, brightness: u32, num_modules: u32 },
-    Encoder { name: String, pin_left: u32, pin_right: u32, encoder_type: u32 },
+    Button {
+        name: String,
+        pin: u32,
+    },
+    Output {
+        name: String,
+        pin: u32,
+    },
+    LedModule {
+        name: String,
+        model_type: u32,
+        din_pin: u32,
+        cls_pin: u32,
+        clk_pin: u32,
+        brightness: u32,
+        num_modules: u32,
+    },
+    Encoder {
+        name: String,
+        pin_left: u32,
+        pin_right: u32,
+        encoder_type: u32,
+    },
     /// Device kinds this tool cannot upload; preserved verbatim so `.mfmc` files round-trip.
-    Other { element: String, attrs: Vec<(String, String)> },
+    Other {
+        element: String,
+        attrs: Vec<(String, String)>,
+    },
 }
 
 impl ConfigDevice {
@@ -42,10 +64,25 @@ impl ConfigDevice {
         Ok(match self {
             Self::Button { name, pin } => format!("{TYPE_BUTTON}.{pin}.{name}"),
             Self::Output { name, pin } => format!("{TYPE_OUTPUT}.{pin}.{name}"),
-            Self::LedModule { name, model_type, din_pin, cls_pin, clk_pin, brightness, num_modules } => {
-                format!("{TYPE_LED_MODULE}.{model_type}.{din_pin}.{cls_pin}.{clk_pin}.{brightness}.{num_modules}.{name}")
+            Self::LedModule {
+                name,
+                model_type,
+                din_pin,
+                cls_pin,
+                clk_pin,
+                brightness,
+                num_modules,
+            } => {
+                format!(
+                    "{TYPE_LED_MODULE}.{model_type}.{din_pin}.{cls_pin}.{clk_pin}.{brightness}.{num_modules}.{name}"
+                )
             }
-            Self::Encoder { name, pin_left, pin_right, encoder_type } => {
+            Self::Encoder {
+                name,
+                pin_left,
+                pin_right,
+                encoder_type,
+            } => {
                 format!("{TYPE_ENCODER}.{pin_left}.{pin_right}.{encoder_type}.{name}")
             }
             Self::Other { element, .. } => bail!("cannot upload unsupported device type <{element}> '{name}'"),
@@ -62,7 +99,8 @@ pub struct BoardConfig {
 }
 
 fn attr<'a>(n: &'a roxmltree::Node, key: &str) -> Result<&'a str> {
-    n.attribute(key).ok_or_else(|| anyhow!("<{}> is missing attribute {key}", n.tag_name().name()))
+    n.attribute(key)
+        .ok_or_else(|| anyhow!("<{}> is missing attribute {key}", n.tag_name().name()))
 }
 
 fn num(n: &roxmltree::Node, key: &str) -> Result<u32> {
@@ -80,7 +118,12 @@ impl BoardConfig {
             bail!("not a MobiFlight board config (root <{}>)", root.tag_name().name());
         }
         let text = |tag: &str| {
-            root.children().find(|c| c.has_tag_name(tag)).and_then(|c| c.text()).unwrap_or("").trim().to_string()
+            root.children()
+                .find(|c| c.has_tag_name(tag))
+                .and_then(|c| c.text())
+                .unwrap_or("")
+                .trim()
+                .to_string()
         };
         let mut cfg = BoardConfig {
             module_type: text("ModuleType"),
@@ -92,8 +135,14 @@ impl BoardConfig {
             let name = || attr(&n, "Name").map(str::to_string);
             let dev = match n.tag_name().name() {
                 "ModuleType" | "ModuleName" | "PowerSavingTime" => continue,
-                "Button" => ConfigDevice::Button { name: name()?, pin: num(&n, "Pin")? },
-                "Output" => ConfigDevice::Output { name: name()?, pin: num(&n, "Pin")? },
+                "Button" => ConfigDevice::Button {
+                    name: name()?,
+                    pin: num(&n, "Pin")?,
+                },
+                "Output" => ConfigDevice::Output {
+                    name: name()?,
+                    pin: num(&n, "Pin")?,
+                },
                 "LedModule" => ConfigDevice::LedModule {
                     name: name()?,
                     model_type: num(&n, "ModelType")?,
@@ -111,7 +160,10 @@ impl BoardConfig {
                 },
                 other => ConfigDevice::Other {
                     element: other.to_string(),
-                    attrs: n.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect(),
+                    attrs: n
+                        .attributes()
+                        .map(|a| (a.name().to_string(), a.value().to_string()))
+                        .collect(),
                 },
             };
             cfg.devices.push(dev);
@@ -121,7 +173,10 @@ impl BoardConfig {
 
     pub fn to_xml(&self) -> String {
         let esc = |s: &str| {
-            s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
         };
         let mut o = String::from(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Config xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n",
@@ -176,7 +231,10 @@ impl BoardConfig {
     /// Builds a config from a board's GetInfo/GetConfig data. Fails on device types it cannot represent.
     pub fn from_wire(module_type: &str, module_name: &str, wire: &str) -> Result<Self> {
         let mut devices = Vec::new();
-        for item in wire.split(':').map(|i| i.trim_matches(|c: char| c.is_whitespace() || c == ';')) {
+        for item in wire
+            .split(':')
+            .map(|i| i.trim_matches(|c: char| c.is_whitespace() || c == ';'))
+        {
             if item.is_empty() {
                 continue;
             }
@@ -214,7 +272,12 @@ fn device_from_wire(item: &str) -> Result<ConfigDevice> {
         }
         TYPE_ENCODER => {
             need(3)?;
-            ConfigDevice::Encoder { name, pin_left: p[0], pin_right: p[1], encoder_type: p[2] }
+            ConfigDevice::Encoder {
+                name,
+                pin_left: p[0],
+                pin_right: p[1],
+                encoder_type: p[2],
+            }
         }
         TYPE_LED_MODULE => {
             need(6)?;
@@ -237,7 +300,8 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = include_str!("../../samples/adf.mfmc");
-    const LIVE: &str = "16.0.2.3.4.1.1.LedModule:8.6.5.0.Encoder:8.8.7.0.Encoder 1:1.9.xrf:16.0.10.11.12.1.1.VOR2:8.15.16.0.encVOR2:";
+    const LIVE: &str =
+        "16.0.2.3.4.1.1.LedModule:8.6.5.0.Encoder:8.8.7.0.Encoder 1:1.9.xrf:16.0.10.11.12.1.1.VOR2:8.15.16.0.encVOR2:";
 
     #[test]
     fn sample_matches_what_the_board_reports() {
@@ -263,7 +327,8 @@ mod tests {
 
     #[test]
     fn unknown_elements_survive_but_cannot_upload() {
-        let xml = "<Config><ModuleType>M</ModuleType><ModuleName>n</ModuleName><Servo Name=\"s\" DataPin=\"3\" /></Config>";
+        let xml =
+            "<Config><ModuleType>M</ModuleType><ModuleName>n</ModuleName><Servo Name=\"s\" DataPin=\"3\" /></Config>";
         let cfg = BoardConfig::parse(xml).unwrap();
         assert!(cfg.to_xml().contains("<Servo Name=\"s\" DataPin=\"3\" />"));
         assert!(cfg.to_wire().is_err());
@@ -271,7 +336,10 @@ mod tests {
 
     #[test]
     fn rejects_bad_names() {
-        let d = ConfigDevice::Button { name: "a:b".into(), pin: 1 };
+        let d = ConfigDevice::Button {
+            name: "a:b".into(),
+            pin: 1,
+        };
         assert!(d.to_wire().is_err());
     }
 }

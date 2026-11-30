@@ -58,7 +58,12 @@ fn default_true() -> bool {
 
 impl Default for Connection {
     fn default() -> Self {
-        Connection { connection_delay: 2000, dtr_enable: true, extra_connection_retry: true, delay_after_firmware_update: 0 }
+        Connection {
+            connection_delay: 2000,
+            dtr_enable: true,
+            extra_connection_retry: true,
+            delay_after_firmware_update: 0,
+        }
     }
 }
 
@@ -125,7 +130,11 @@ pub fn discover() -> Vec<PortCandidate> {
                 ),
                 _ => (None, "non-USB".to_string()),
             };
-            PortCandidate { port: p.port_name, description, board }
+            PortCandidate {
+                port: p.port_name,
+                description,
+                board,
+            }
         })
         .collect()
 }
@@ -141,7 +150,10 @@ mod tests {
 
     #[test]
     fn matches_mega_and_nano_ids() {
-        assert_eq!(match_usb(0x2341, 0x0042).unwrap().info.friendly_name, "Arduino Mega 2560");
+        assert_eq!(
+            match_usb(0x2341, 0x0042).unwrap().info.friendly_name,
+            "Arduino Mega 2560"
+        );
         assert!(match_usb(0x1a86, 0x7523).unwrap().info.friendly_name.contains("Nano"));
         assert!(match_usb(0x1234, 0x5678).is_none());
     }

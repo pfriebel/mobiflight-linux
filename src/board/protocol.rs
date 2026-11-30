@@ -117,7 +117,13 @@ mod tests {
         let m = d.push(b"ga,Name,SN-1,3.1.4;\r\n7,Btn,0;\n");
         assert_eq!(m.len(), 2);
         assert_eq!(m[0].args, ["MobiFlight Mega", "Name", "SN-1", "3.1.4"]);
-        assert_eq!(m[1], Message { id: 7, args: vec!["Btn".into(), "0".into()] });
+        assert_eq!(
+            m[1],
+            Message {
+                id: 7,
+                args: vec!["Btn".into(), "0".into()]
+            }
+        );
     }
 
     #[test]

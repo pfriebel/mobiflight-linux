@@ -59,7 +59,9 @@ pub fn parse_rref(buf: &[u8]) -> Vec<(i32, f32)> {
         return Vec::new();
     }
     buf[5..]
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|c| {
             (
                 i32::from_le_bytes([c[0], c[1], c[2], c[3]]),
@@ -85,13 +87,21 @@ pub struct XPlane {
 
 impl XPlane {
     pub fn connect(host: &str, events: Sender<SimEvent>) -> Result<Arc<XPlane>> {
-        let target = if host.contains(':') { host.to_string() } else { format!("{host}:{DEFAULT_PORT}") }
-            .to_socket_addrs()?
-            .next()
-            .context("cannot resolve X-Plane host")?;
+        let target = if host.contains(':') {
+            host.to_string()
+        } else {
+            format!("{host}:{DEFAULT_PORT}")
+        }
+        .to_socket_addrs()?
+        .next()
+        .context("cannot resolve X-Plane host")?;
         let socket = UdpSocket::bind("0.0.0.0:0")?;
         socket.set_read_timeout(Some(Duration::from_millis(500)))?;
-        let xp = Arc::new(XPlane { socket, target, state: Arc::default() });
+        let xp = Arc::new(XPlane {
+            socket,
+            target,
+            state: Arc::default(),
+        });
 
         let rx = xp.clone();
         std::thread::spawn(move || rx.receive_loop(events));
@@ -121,7 +131,10 @@ impl XPlane {
                         for (i, v) in parse_rref(&buf[..n]) {
                             st.values.insert(i, v);
                             if let Some((path, _)) = st.subs.get(i as usize) {
-                                out.push(SimEvent::Value { path: path.clone(), value: v });
+                                out.push(SimEvent::Value {
+                                    path: path.clone(),
+                                    value: v,
+                                });
                             }
                         }
                     }
@@ -134,7 +147,7 @@ impl XPlane {
                 Err(_) => {
                     let lost = {
                         let mut st = self.state.lock().unwrap();
-                        let silent = st.last_rx.map_or(true, |t| t.elapsed() > SILENCE_BEFORE_RESUBSCRIBE);
+                        let silent = st.last_rx.is_none_or(|t| t.elapsed() > SILENCE_BEFORE_RESUBSCRIBE);
                         let lost = st.connected && silent;
                         if lost {
                             st.connected = false;
@@ -236,7 +249,9 @@ mod tests {
             }
             let _ = n;
         }
-        assert!(seen.contains(&b"RREF".to_vec()) && seen.contains(&b"DREF".to_vec()) && seen.contains(&b"CMND".to_vec()));
+        assert!(
+            seen.contains(&b"RREF".to_vec()) && seen.contains(&b"DREF".to_vec()) && seen.contains(&b"CMND".to_vec())
+        );
 
         let mut reply = b"RREF,".to_vec();
         reply.extend(0i32.to_le_bytes());
@@ -246,7 +261,10 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), SimEvent::Connected);
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            SimEvent::Value { path: "sim/test[2]".into(), value: 42.0 }
+            SimEvent::Value {
+                path: "sim/test[2]".into(),
+                value: 42.0
+            }
         );
         assert_eq!(xp.value("sim/test[2]"), Some(42.0));
     }

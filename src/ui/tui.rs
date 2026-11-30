@@ -14,7 +14,11 @@ use std::time::Duration;
 
 fn describe(kind: &ItemKind) -> String {
     match kind {
-        ItemKind::Input(i) => format!("IN  {} ({})", i.key, i.actions.keys().cloned().collect::<Vec<_>>().join(",")),
+        ItemKind::Input(i) => format!(
+            "IN  {} ({})",
+            i.key,
+            i.actions.keys().cloned().collect::<Vec<_>>().join(",")
+        ),
         ItemKind::Output(o) => {
             let target = match &o.display {
                 Display::None => "tracking".to_string(),
@@ -30,7 +34,11 @@ fn describe(kind: &ItemKind) -> String {
 fn draw(f: &mut Frame, app: &App, state: &mut ListState, status: &str) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3 + app.boards.len().min(4) as u16), Constraint::Min(8), Constraint::Length(10)])
+        .constraints([
+            Constraint::Length(3 + app.boards.len().min(4) as u16),
+            Constraint::Min(8),
+            Constraint::Length(10),
+        ])
         .split(f.area());
 
     let sim = if app.sim_connected {
@@ -43,14 +51,28 @@ fn draw(f: &mut Frame, app: &App, state: &mut ListState, status: &str) {
         let info = b.info();
         let down = app.disconnected.contains(&i);
         lines.push(Line::from(Span::styled(
-            format!("{} '{}' {} on {} - {} devices{}", info.kind, info.name, info.serial, info.port, info.devices.len(), if down { " [DISCONNECTED]" } else { "" }),
+            format!(
+                "{} '{}' {} on {} - {} devices{}",
+                info.kind,
+                info.name,
+                info.serial,
+                info.port,
+                info.devices.len(),
+                if down { " [DISCONNECTED]" } else { "" }
+            ),
             Style::default().fg(if down { Color::Red } else { Color::Green }),
         )));
     }
     if app.boards.is_empty() {
-        lines.push(Line::from(Span::styled("no boards connected", Style::default().fg(Color::Red))));
+        lines.push(Line::from(Span::styled(
+            "no boards connected",
+            Style::default().fg(Color::Red),
+        )));
     }
-    f.render_widget(Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title("Status")), rows[0]);
+    f.render_widget(
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title("Status")),
+        rows[0],
+    );
 
     let items: Vec<ListItem> = app
         .engine
@@ -60,14 +82,30 @@ fn draw(f: &mut Frame, app: &App, state: &mut ListState, status: &str) {
         .enumerate()
         .map(|(i, it)| {
             let bound = app.engine.is_bound(i);
-            let mark = if !it.active { "[ ]" } else if bound { "[x]" } else { "[?]" };
-            let value = app.engine.values.get(&it.guid).map(|v| format!("  = {v}")).unwrap_or_default();
+            let mark = if !it.active {
+                "[ ]"
+            } else if bound {
+                "[x]"
+            } else {
+                "[?]"
+            };
+            let value = app
+                .engine
+                .values
+                .get(&it.guid)
+                .map(|v| format!("  = {v}"))
+                .unwrap_or_default();
             let style = match (it.active, bound) {
                 (false, _) => Style::default().fg(Color::DarkGray),
                 (true, false) => Style::default().fg(Color::Yellow),
                 _ => Style::default(),
             };
-            ListItem::new(format!("{mark} {:<32} {}{value}", it.name.chars().take(32).collect::<String>(), describe(&it.kind))).style(style)
+            ListItem::new(format!(
+                "{mark} {:<32} {}{value}",
+                it.name.chars().take(32).collect::<String>(),
+                describe(&it.kind)
+            ))
+            .style(style)
         })
         .collect();
     let title = format!(
@@ -85,8 +123,14 @@ fn draw(f: &mut Frame, app: &App, state: &mut ListState, status: &str) {
 
     let height = rows[2].height.saturating_sub(2) as usize;
     let all: Vec<&String> = app.startup_notes.iter().chain(app.engine.log.iter()).collect();
-    let log: Vec<Line> = all[all.len().saturating_sub(height)..].iter().map(|l| Line::from(l.as_str())).collect();
-    f.render_widget(Paragraph::new(log).block(Block::default().borders(Borders::ALL).title(format!("Log {status}"))), rows[2]);
+    let log: Vec<Line> = all[all.len().saturating_sub(height)..]
+        .iter()
+        .map(|l| Line::from(l.as_str()))
+        .collect();
+    f.render_widget(
+        Paragraph::new(log).block(Block::default().borders(Borders::ALL).title(format!("Log {status}"))),
+        rows[2],
+    );
 }
 
 pub fn run(mut app: App, save_to: &Path) -> Result<()> {

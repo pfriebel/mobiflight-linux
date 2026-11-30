@@ -1,10 +1,10 @@
 //! Glue between boards, the simulator and the configuration:
 //! board input events -> X-Plane writes/commands, X-Plane values -> board outputs.
 
-use crate::board::{BoardApi, BoardEvent};
-use crate::config::{Action, Display, Input, InputKind, Item, ItemKind, Modifier, Output, Precondition, Project};
 use crate::board::device::Kind;
+use crate::board::{BoardApi, BoardEvent};
 use crate::config::expr::{self, Value, Vars};
+use crate::config::{Action, Display, Input, InputKind, Item, ItemKind, Modifier, Output, Precondition, Project};
 use crate::sim::xplane::SimApi;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -91,7 +91,10 @@ fn lcd_replace(line: &str, placeholder: char, value: &str) -> String {
 pub fn render_lcd(lines: &[String], cols: usize, rows: usize, replacements: &[(char, String)]) -> String {
     let mut out = String::new();
     for row in 0..rows {
-        let base: String = lines.get(row).map(|l| l.chars().take(cols).collect()).unwrap_or_default();
+        let base: String = lines
+            .get(row)
+            .map(|l| l.chars().take(cols).collect())
+            .unwrap_or_default();
         let mut result: Vec<char> = base.chars().collect();
         for (ph, val) in replacements {
             let replaced: Vec<char> = lcd_replace(&base, *ph, val).chars().collect();
@@ -139,7 +142,11 @@ impl Engine {
             if !item.active {
                 continue;
             }
-            if let Some(b) = self.boards.iter().position(|b| b.info().matches_controller(&item.controller)) {
+            if let Some(b) = self
+                .boards
+                .iter()
+                .position(|b| b.info().matches_controller(&item.controller))
+            {
                 self.bound.insert(i, b);
             }
         }
@@ -152,7 +159,11 @@ impl Engine {
                     }
                 }
                 ItemKind::Input(inp) => {
-                    for a in inp.actions.values().filter(|a| !a.command && a.expression.contains('$')) {
+                    for a in inp
+                        .actions
+                        .values()
+                        .filter(|a| !a.command && a.expression.contains('$'))
+                    {
                         subs.push(a.path.clone());
                     }
                 }
@@ -251,7 +262,12 @@ impl Engine {
         for r in item.config_refs.iter().filter(|r| r.active) {
             if let (Some(c), Some(v)) = (r.placeholder.chars().next(), self.values.get(&r.reference)) {
                 if c != '$' {
-                    vars.insert(c, v.parse::<f64>().map(Value::Num).unwrap_or_else(|_| Value::Str(v.clone())));
+                    vars.insert(
+                        c,
+                        v.parse::<f64>()
+                            .map(Value::Num)
+                            .unwrap_or_else(|_| Value::Str(v.clone())),
+                    );
                 }
             }
         }
@@ -267,13 +283,25 @@ impl Engine {
                     let src = self.substitute_refs(item, expr_src);
                     expr::eval(&src, &vars).map_err(|e| format!("'{expr_src}': {e}"))?
                 }
-                Modifier::Comparison { operand, value, if_value, else_value } => {
+                Modifier::Comparison {
+                    operand,
+                    value,
+                    if_value,
+                    else_value,
+                } => {
                     let cur = current.to_string();
-                    let branch = if compare(&cur, operand, value) { if_value } else { else_value };
+                    let branch = if compare(&cur, operand, value) {
+                        if_value
+                    } else {
+                        else_value
+                    };
                     if branch.is_empty() {
                         current
                     } else {
-                        branch.parse::<f64>().map(Value::Num).unwrap_or_else(|_| Value::Str(branch.clone()))
+                        branch
+                            .parse::<f64>()
+                            .map(Value::Num)
+                            .unwrap_or_else(|_| Value::Str(branch.clone()))
                     }
                 }
                 Modifier::Interpolation(points) => Value::Num(interpolate(points, current.num())),
@@ -339,30 +367,57 @@ impl Engine {
             Display::None => Ok(()),
             Display::Pin { pin, brightness, pwm } => {
                 let n = text.parse::<f64>().unwrap_or(0.0);
-                let v = if *pwm { n.clamp(0.0, 255.0) as i32 } else if n != 0.0 { *brightness as i32 } else { 0 };
+                let v = if *pwm {
+                    n.clamp(0.0, 255.0) as i32
+                } else if n != 0.0 {
+                    *brightness as i32
+                } else {
+                    0
+                };
                 for p in pin.split('|').filter(|p| !p.is_empty()) {
                     board.set_output(p, v)?;
                 }
                 Ok(())
             }
-            Display::Led { address, connector, digits, points, padding, padding_char, reverse, brightness_ref } => {
+            Display::Led {
+                address,
+                connector,
+                digits,
+                points,
+                padding,
+                padding_char,
+                reverse,
+                brightness_ref,
+            } => {
                 let decimals = text.matches('.').count();
                 let width = digits.len() + decimals;
                 let pad = |s: &str, left: bool| {
                     let missing = width.saturating_sub(s.chars().count());
                     let fill: String = std::iter::repeat_n(*padding_char, missing).collect();
-                    if left { format!("{fill}{s}") } else { format!("{s}{fill}") }
+                    if left {
+                        format!("{fill}{s}")
+                    } else {
+                        format!("{s}{fill}")
+                    }
                 };
                 let val = pad(text, *padding);
-                let mask = digits.iter().fold(0u8, |m, d| m | 1u8.checked_shl(*d as u32).unwrap_or(0));
-                let pts = points.iter().fold(0u8, |m, d| m | 1u8.checked_shl(*d as u32).unwrap_or(0));
+                let mask = digits
+                    .iter()
+                    .fold(0u8, |m, d| m | 1u8.checked_shl(*d as u32).unwrap_or(0));
+                let pts = points
+                    .iter()
+                    .fold(0u8, |m, d| m | 1u8.checked_shl(*d as u32).unwrap_or(0));
                 if let Some(r) = brightness_ref {
                     if let Some(v) = self.values.get(r).and_then(|v| v.parse::<f64>().ok()) {
                         board.set_brightness(address, connector.saturating_sub(1) as u32, v as i32)?;
                     }
                 }
                 let (val, pts, mask) = if *reverse {
-                    (val.chars().rev().collect::<String>(), pts.reverse_bits(), mask.reverse_bits())
+                    (
+                        val.chars().rev().collect::<String>(),
+                        pts.reverse_bits(),
+                        mask.reverse_bits(),
+                    )
                 } else {
                     (val, pts, mask)
                 };
@@ -375,7 +430,10 @@ impl Engine {
                     .iter()
                     .find(|d| d.kind == Kind::Lcd && &d.name == address)
                     .ok_or_else(|| anyhow::anyhow!("LCD '{address}' not found"))?;
-                let (cols, rows) = (dev.pins.get(1).copied().unwrap_or(16) as usize, dev.pins.get(2).copied().unwrap_or(2) as usize);
+                let (cols, rows) = (
+                    dev.pins.get(1).copied().unwrap_or(16) as usize,
+                    dev.pins.get(2).copied().unwrap_or(2) as usize,
+                );
                 let mut reps = vec![('$', text.to_string())];
                 for r in item.config_refs.iter().filter(|r| r.active) {
                     if let (Some(c), Some(v)) = (r.placeholder.chars().next(), self.values.get(&r.reference)) {
@@ -409,16 +467,16 @@ impl Engine {
             .enumerate()
             .filter(|(i, it)| it.active && self.bound.get(i) == Some(&board))
             .filter_map(|(i, it)| match &it.kind {
-                ItemKind::Input(inp)
-                    if &inp.key == key && (inp.kind == InputKind::Encoder) == is_encoder =>
-                {
+                ItemKind::Input(inp) if &inp.key == key && (inp.kind == InputKind::Encoder) == is_encoder => {
                     Some((i, it.clone(), inp.clone()))
                 }
                 _ => None,
             })
             .collect();
         for (_, item, inp) in matches {
-            let Some(name) = event_name(inp.kind, event) else { continue };
+            let Some(name) = event_name(inp.kind, event) else {
+                continue;
+            };
             let Some(action) = inp.actions.get(name) else { continue };
             if !self.preconditions_ok(&item.preconditions) {
                 continue;
@@ -455,9 +513,9 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::device::parse_config;
     use crate::board::BoardInfo;
     use crate::config::import_mcc;
-    use crate::board::device::parse_config;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -474,7 +532,10 @@ mod tests {
             Ok(())
         }
         fn set_display(&self, n: &str, s: u32, v: &str, p: u8, m: u8) -> anyhow::Result<()> {
-            self.calls.lock().unwrap().push(format!("disp {n}/{s} '{v}' p={p} m={m}"));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("disp {n}/{s} '{v}' p={p} m={m}"));
             Ok(())
         }
         fn set_brightness(&self, n: &str, s: u32, v: i32) -> anyhow::Result<()> {
@@ -591,10 +652,26 @@ mod tests {
         let (mut e, _, sim) = setup();
         sim.values.lock().unwrap().insert("sim/sw".into(), 0.0);
         sim.values.lock().unwrap().insert("sim/k".into(), 4.0);
-        e.on_board_event(&BoardEvent::Button { board: 0, key: "Btn".into(), event: 0 });
-        e.on_board_event(&BoardEvent::Button { board: 0, key: "Btn".into(), event: 1 });
-        e.on_board_event(&BoardEvent::Encoder { board: 0, key: "Enc".into(), event: 2 });
-        e.on_board_event(&BoardEvent::Encoder { board: 0, key: "Enc".into(), event: 0 });
+        e.on_board_event(&BoardEvent::Button {
+            board: 0,
+            key: "Btn".into(),
+            event: 0,
+        });
+        e.on_board_event(&BoardEvent::Button {
+            board: 0,
+            key: "Btn".into(),
+            event: 1,
+        });
+        e.on_board_event(&BoardEvent::Encoder {
+            board: 0,
+            key: "Enc".into(),
+            event: 2,
+        });
+        e.on_board_event(&BoardEvent::Encoder {
+            board: 0,
+            key: "Enc".into(),
+            event: 0,
+        });
         let calls = sim.calls.lock().unwrap().clone();
         let acts: Vec<_> = calls.iter().filter(|c| !c.starts_with("sub")).collect();
         assert_eq!(acts, ["dref sim/sw=1", "cmnd sim/rel", "dref sim/k=5"]);
@@ -603,7 +680,10 @@ mod tests {
     #[test]
     fn lcd_rendering() {
         let lines = vec!["ALT $$$$$".to_string(), "".to_string()];
-        assert_eq!(render_lcd(&lines, 16, 2, &[('$', "350".into())]), format!("{:<16}{:<16}", "ALT   350", ""));
+        assert_eq!(
+            render_lcd(&lines, 16, 2, &[('$', "350".into())]),
+            format!("{:<16}{:<16}", "ALT   350", "")
+        );
     }
 
     #[test]

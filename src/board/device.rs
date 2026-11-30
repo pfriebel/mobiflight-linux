@@ -64,7 +64,11 @@ pub fn parse_config(s: &str) -> Vec<Device> {
                 }
             }
             let name = rest[pins.len()..].join(".");
-            (!name.is_empty()).then(|| Device { kind: Kind::from_code(code), name, pins })
+            (!name.is_empty()).then(|| Device {
+                kind: Kind::from_code(code),
+                name,
+                pins,
+            })
         })
         .collect()
 }
@@ -77,7 +81,14 @@ mod tests {
     fn parses_mixed_devices() {
         let d = parse_config("1.5.Btn A:3.13.Led:4.2.3.4.1.15.MAX1:7.39.16.2.LCD1:8.2.3.0.Enc.1:");
         assert_eq!(d.len(), 5);
-        assert_eq!(d[0], Device { kind: Kind::Button, name: "Btn A".into(), pins: vec![5] });
+        assert_eq!(
+            d[0],
+            Device {
+                kind: Kind::Button,
+                name: "Btn A".into(),
+                pins: vec![5]
+            }
+        );
         assert_eq!(d[2].kind, Kind::LedSegment);
         assert_eq!(d[2].pins, vec![2, 3, 4, 1, 15]);
         assert_eq!(d[3].pins, vec![39, 16, 2]);

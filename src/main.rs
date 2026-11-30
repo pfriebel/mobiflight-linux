@@ -7,7 +7,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "mfx", about = "Linux X-Plane connector for MobiFlight boards (opens the UI when run without a subcommand)", version, args_conflicts_with_subcommands = true)]
+#[command(
+    name = "mfx",
+    about = "Linux X-Plane connector for MobiFlight boards (opens the UI when run without a subcommand)",
+    version,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -158,7 +163,12 @@ fn summarize(imp: &config::Import) {
     use config::ItemKind::*;
     let items = &imp.project.items;
     let outs = items.iter().filter(|i| matches!(i.kind, Output(_))).count();
-    println!("{}: {} outputs, {} inputs imported", imp.project.name, outs, items.len() - outs);
+    println!(
+        "{}: {} outputs, {} inputs imported",
+        imp.project.name,
+        outs,
+        items.len() - outs
+    );
     for w in &imp.warnings {
         println!("  warning: {w}");
     }
@@ -168,7 +178,10 @@ fn load_or_new(file: &Path) -> Result<config::Project> {
     if file.exists() {
         return Ok(config::load_any(file)?.project);
     }
-    let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     Ok(config::Project { name, items: vec![] })
 }
 
@@ -179,9 +192,18 @@ fn start(args: &RunArgs) -> Result<App> {
             summarize(&imp);
             imp.project
         }
-        None => config::Project { name: "(no project loaded)".into(), items: vec![] },
+        None => config::Project {
+            name: "(no project loaded)".into(),
+            items: vec![],
+        },
     };
-    App::start(project, &Options { host: args.host.clone(), ports: args.ports.clone() })
+    App::start(
+        project,
+        &Options {
+            host: args.host.clone(),
+            ports: args.ports.clone(),
+        },
+    )
 }
 
 fn main() -> Result<()> {
@@ -189,7 +211,10 @@ fn main() -> Result<()> {
     match cli.command.unwrap_or(Cmd::Tui(cli.args)) {
         Cmd::Ports => {
             for p in defs::discover() {
-                let board = p.board.map(|b| b.info.friendly_name).unwrap_or_else(|| "unknown".into());
+                let board = p
+                    .board
+                    .map(|b| b.info.friendly_name)
+                    .unwrap_or_else(|| "unknown".into());
                 println!("{:<20} {:<40} {board}", p.port, p.description);
             }
         }
@@ -205,20 +230,47 @@ fn main() -> Result<()> {
             if file.exists() {
                 bail!("{} already exists", file.display());
             }
-            let name = name.or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
+            let name = name
+                .or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .unwrap_or_default();
             config::Project { name, items: vec![] }.save_native(&file)?;
             println!("created {}", file.display());
         }
-        Cmd::AddOutput { file, name, controller, dataref, pin, pwm, seg, digits, transform } => {
+        Cmd::AddOutput {
+            file,
+            name,
+            controller,
+            dataref,
+            pin,
+            pwm,
+            seg,
+            digits,
+            transform,
+        } => {
             let mut project = load_or_new(&file)?;
             let target = author::parse_target(pin.as_deref(), pwm, seg.as_deref(), &digits)?;
-            project.items.push(author::output_item(&name, &controller, &dataref, target, transform.as_deref()));
+            project.items.push(author::output_item(
+                &name,
+                &controller,
+                &dataref,
+                target,
+                transform.as_deref(),
+            ));
             project.save_native(&file)?;
             println!("added output '{name}' ({} items)", project.items.len());
         }
-        Cmd::AddInput { file, name, controller, device, encoder, on } => {
+        Cmd::AddInput {
+            file,
+            name,
+            controller,
+            device,
+            encoder,
+            on,
+        } => {
             let mut project = load_or_new(&file)?;
-            project.items.push(author::input_item(&name, &controller, &device, encoder, &on)?);
+            project
+                .items
+                .push(author::input_item(&name, &controller, &device, encoder, &on)?);
             project.save_native(&file)?;
             println!("added input '{name}' ({} items)", project.items.len());
         }
@@ -240,12 +292,25 @@ fn main() -> Result<()> {
             let (info, cfg) = mfx::board::layout::read(&port)?;
             let out = output.unwrap_or_else(|| PathBuf::from(format!("{}.mfmc", info.name)));
             cfg.save(&out)?;
-            println!("{} '{}' ({}) fw {}: {} devices -> {}", info.kind, info.name, info.serial, info.version, cfg.devices.len(), out.display());
+            println!(
+                "{} '{}' ({}) fw {}: {} devices -> {}",
+                info.kind,
+                info.name,
+                info.serial,
+                info.version,
+                cfg.devices.len(),
+                out.display()
+            );
         }
         Cmd::BoardWrite { file, port, apply } => {
             let cfg = mfx::board::mfmc::BoardConfig::load(&file)?;
             let wire = cfg.to_wire()?;
-            println!("{} '{}': {} devices\n{wire}", cfg.module_type, cfg.module_name, cfg.devices.len());
+            println!(
+                "{} '{}': {} devices\n{wire}",
+                cfg.module_type,
+                cfg.module_name,
+                cfg.devices.len()
+            );
             if apply {
                 let info = mfx::board::layout::write(&port, &cfg)?;
                 println!("written and verified on {} ({})", info.name, info.serial);
@@ -256,17 +321,40 @@ fn main() -> Result<()> {
         Cmd::FetchFirmware { release, dir } => {
             let dir = dir.unwrap_or_else(mfx::board::flash::cache_dir);
             mfx::board::flash::fetch(&release, &dir)?;
-            println!("MobiFlight {release} firmware and avrdude installed in {}", dir.display());
+            println!(
+                "MobiFlight {release} firmware and avrdude installed in {}",
+                dir.display()
+            );
         }
-        Cmd::BoardFlash { port, board_type, hex, version, reset, mobiflight_dir, avrdude, apply } => {
-            let opts = mfx::board::flash::FlashOpts { port: port.clone(), key: board_type, hex, version, reset, root: mobiflight_dir, avrdude };
+        Cmd::BoardFlash {
+            port,
+            board_type,
+            hex,
+            version,
+            reset,
+            mobiflight_dir,
+            avrdude,
+            apply,
+        } => {
+            let opts = mfx::board::flash::FlashOpts {
+                port: port.clone(),
+                key: board_type,
+                hex,
+                version,
+                reset,
+                root: mobiflight_dir,
+                avrdude,
+            };
             for line in mfx::board::flash::describe(&opts)? {
                 println!("{line}");
             }
             if !apply {
                 println!("dry run; pass --apply to flash {port}");
             } else if let Some(info) = mfx::board::flash::flash(&opts)? {
-                println!("flashed: {} '{}' ({}) fw {}", info.kind, info.name, info.serial, info.version);
+                println!(
+                    "flashed: {} '{}' ({}) fw {}",
+                    info.kind, info.name, info.serial, info.version
+                );
             } else {
                 println!("reset firmware installed on {port}");
             }

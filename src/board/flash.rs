@@ -48,14 +48,25 @@ pub fn fetch(release: &str, dir: &Path) -> Result<()> {
     let url = format!(
         "https://github.com/MobiFlight/MobiFlight-Connector/releases/download/{release}/MobiFlightConnector-{release}.zip"
     );
-    let ok = Command::new("curl").args(["-fsSL", "-o"]).arg(&zip).arg(&url).status().context("cannot run curl")?.success();
+    let ok = Command::new("curl")
+        .args(["-fsSL", "-o"])
+        .arg(&zip)
+        .arg(&url)
+        .status()
+        .context("cannot run curl")?
+        .success();
     if !ok {
         bail!("download failed: {url}");
     }
     let status = if cfg!(windows) {
         Command::new("tar").arg("-xf").arg(&zip).arg("-C").arg(dir).status()
     } else {
-        Command::new("unzip").args(["-oq"]).arg(&zip).arg("-d").arg(dir).status()
+        Command::new("unzip")
+            .args(["-oq"])
+            .arg(&zip)
+            .arg("-d")
+            .arg(dir)
+            .status()
     }
     .context("cannot run tar/unzip to extract the release")?;
     if !status.success() {
@@ -70,9 +81,25 @@ pub fn avrdude_args(s: &AvrDudeSettings, conf: Option<&Path>, port: &str, baud: 
     if let Some(c) = conf {
         a.extend(["-C".to_string(), c.display().to_string()]);
     }
-    let port = if cfg!(windows) && !port.starts_with('\\') { format!("\\\\.\\{port}") } else { port.to_string() };
+    let port = if cfg!(windows) && !port.starts_with('\\') {
+        format!("\\\\.\\{port}")
+    } else {
+        port.to_string()
+    };
     a.extend(
-        ["-p", &s.device, "-c", &s.programmer, "-P", &port, "-b", baud, "-D", "-U"].map(String::from),
+        [
+            "-p",
+            &s.device,
+            "-c",
+            &s.programmer,
+            "-P",
+            &port,
+            "-b",
+            baud,
+            "-D",
+            "-U",
+        ]
+        .map(String::from),
     );
     a.push(format!("flash:w:{}:i", hex.display()));
     a
@@ -88,10 +115,18 @@ struct Plan {
 }
 
 fn plan(o: &FlashOpts) -> Result<Plan> {
-    let board = defs::by_key(&o.key).ok_or_else(|| anyhow!("unknown board type '{}' (use nano, uno or mega)", o.key))?;
-    let settings = board.avr_dude_settings.clone().ok_or_else(|| anyhow!("no flash settings for '{}'", o.key))?;
+    let board =
+        defs::by_key(&o.key).ok_or_else(|| anyhow!("unknown board type '{}' (use nano, uno or mega)", o.key))?;
+    let settings = board
+        .avr_dude_settings
+        .clone()
+        .ok_or_else(|| anyhow!("no flash settings for '{}'", o.key))?;
     if !matches!(settings.programmer.as_str(), "arduino" | "wiring") {
-        bail!("flashing '{}' boards (programmer {}) is not supported yet", o.key, settings.programmer);
+        bail!(
+            "flashing '{}' boards (programmer {}) is not supported yet",
+            o.key,
+            settings.programmer
+        );
     }
     let root = resolve_root(&o.root);
     let hex = match (&o.hex, &root) {
@@ -100,7 +135,10 @@ fn plan(o: &FlashOpts) -> Result<Plan> {
             let file = if o.reset {
                 board.info.reset_firmware_file.clone()
             } else {
-                let v = o.version.clone().unwrap_or_else(|| board.info.latest_firmware_version.clone());
+                let v = o
+                    .version
+                    .clone()
+                    .unwrap_or_else(|| board.info.latest_firmware_version.clone());
                 format!("{}_{}.hex", board.info.firmware_base_name, v.replace('.', "_"))
             };
             r.join("firmware").join(file)
@@ -113,7 +151,9 @@ fn plan(o: &FlashOpts) -> Result<Plan> {
     let (avrdude, conf) = match (&o.avrdude, &root) {
         (Some(a), _) => (a.clone(), None),
         (None, Some(r)) => {
-            let bin = r.join("Arduino/hardware/tools/avr/bin").join(if cfg!(windows) { "avrdude.exe" } else { "avrdude" });
+            let bin =
+                r.join("Arduino/hardware/tools/avr/bin")
+                    .join(if cfg!(windows) { "avrdude.exe" } else { "avrdude" });
             if bin.is_file() && cfg!(windows) {
                 (bin, Some(r.join("Arduino/hardware/tools/avr/etc/avrdude.conf")))
             } else {
@@ -122,7 +162,13 @@ fn plan(o: &FlashOpts) -> Result<Plan> {
         }
         (None, None) => (PathBuf::from("avrdude"), None),
     };
-    Ok(Plan { avrdude, conf, hex, settings, reset_wait: Duration::from_millis(board.connection.delay_after_firmware_update) })
+    Ok(Plan {
+        avrdude,
+        conf,
+        hex,
+        settings,
+        reset_wait: Duration::from_millis(board.connection.delay_after_firmware_update),
+    })
 }
 
 /// Describes what `flash` would run.
@@ -131,12 +177,20 @@ pub fn describe(o: &FlashOpts) -> Result<Vec<String>> {
     Ok(p.settings
         .baud_rates
         .iter()
-        .map(|b| format!("{} {}", p.avrdude.display(), avrdude_args(&p.settings, p.conf.as_deref(), &o.port, b, &p.hex).join(" ")))
+        .map(|b| {
+            format!(
+                "{} {}",
+                p.avrdude.display(),
+                avrdude_args(&p.settings, p.conf.as_deref(), &o.port, b, &p.hex).join(" ")
+            )
+        })
         .collect())
 }
 
 fn run_with_timeout(cmd: &mut Command, limit: Duration) -> Result<bool> {
-    let mut child = cmd.spawn().context("cannot start avrdude (install it or pass --avrdude / run `mfx fetch-firmware`)")?;
+    let mut child = cmd
+        .spawn()
+        .context("cannot start avrdude (install it or pass --avrdude / run `mfx fetch-firmware`)")?;
     let start = Instant::now();
     loop {
         if let Some(st) = child.try_wait()? {
@@ -166,7 +220,10 @@ pub fn flash(o: &FlashOpts) -> Result<Option<crate::board::BoardInfo>> {
         }
     }
     if !ok {
-        bail!("avrdude failed on {} (wrong --type? board in use by another program?)", o.port);
+        bail!(
+            "avrdude failed on {} (wrong --type? board in use by another program?)",
+            o.port
+        );
     }
     if o.reset {
         return Ok(None);
@@ -192,8 +249,10 @@ mod tests {
     fn avrdude_command_line() {
         let s = defs::by_key("uno").unwrap().avr_dude_settings.unwrap();
         let a = avrdude_args(&s, None, "/dev/ttyUSB0", "115200", Path::new("fw.hex"));
-        let expected: Vec<String> =
-            "-p atmega328p -c arduino -P /dev/ttyUSB0 -b 115200 -D -U flash:w:fw.hex:i".split(' ').map(String::from).collect();
+        let expected: Vec<String> = "-p atmega328p -c arduino -P /dev/ttyUSB0 -b 115200 -D -U flash:w:fw.hex:i"
+            .split(' ')
+            .map(String::from)
+            .collect();
         if cfg!(windows) {
             assert!(a.contains(&"\\\\.\\/dev/ttyUSB0".to_string()));
         } else {
@@ -203,7 +262,12 @@ mod tests {
 
     #[test]
     fn micro_is_rejected() {
-        let o = FlashOpts { port: "COM9".into(), key: "micro".into(), hex: Some(PathBuf::from("Cargo.toml")), ..Default::default() };
+        let o = FlashOpts {
+            port: "COM9".into(),
+            key: "micro".into(),
+            hex: Some(PathBuf::from("Cargo.toml")),
+            ..Default::default()
+        };
         assert!(plan(&o).unwrap_err().to_string().contains("not supported"));
     }
 }
