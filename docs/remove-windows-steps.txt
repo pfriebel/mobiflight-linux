@@ -1,0 +1,78 @@
+REMOVE WINDOWS & GIVE ALL SPACE TO LINUX (using a Linux Mint live USB)
+=======================================================================
+
+Current disk layout (/dev/nvme0n1), in physical order:
+
+  p1   260M   fat32  SYSTEM_DRV  EFI system partition  -> KEEP (holds Linux bootloader)
+  p2    16M          Microsoft reserved                -> delete
+  p3   445G   ntfs   Windows C:                        -> delete
+  p6  29.8G   ext4   Linux root /                      -> move left + grow
+  p4   913M   ntfs   Windows recovery                  -> delete
+  p5  1000M   ntfs   WINRE_DRV (recovery)              -> delete
+
+Linux (p6) sits AFTER Windows, so it must be moved left from a live USB.
+
+
+0. BEFORE YOU START (in current Linux)
+--------------------------------------
+- Back up anything important (at least /home) to an external drive/cloud.
+- Make sure nothing on Windows C: is still needed. To look at it read-only:
+      sudo mount -o ro /dev/nvme0n1p3 /mnt      (then: sudo umount /mnt)
+- Laptop: plug into power. A power loss during the move can corrupt the disk.
+
+
+1. BOOT THE MINT USB
+--------------------
+- Plug in the USB, power on, and tap the one-time boot menu key
+  (Lenovo: F12 or the small Novo button; others: F11 / F9 / Esc).
+- Pick the USB device, then choose "Start Linux Mint" (live session, NOT install).
+
+
+2. REPARTITION IN GPARTED
+-------------------------
+- Open GParted from the menu (search "GParted"), or run:  sudo gparted
+- Do NOT open the file manager (Mint may auto-mount the internal partitions).
+- Top-right dropdown: select /dev/nvme0n1. Confirm it matches the table above.
+- If any nvme0n1 partition shows a key icon (mounted): right-click -> Unmount.
+
+  a) Delete p2 (16M), p3 (445G ntfs), p4 (913M ntfs), p5 (1000M ntfs):
+     right-click each -> Delete.
+     !!! DO NOT TOUCH p1 (260M fat32, SYSTEM_DRV) !!!
+
+  b) Right-click p6 (ext4) -> Resize/Move.
+     Drag it to fill all unallocated space, or set:
+        Free space preceding = 0
+        Free space following = 0
+     Click Resize/Move.
+
+  c) GParted may warn that moving a partition can stop the OS from booting.
+     That's OK here. GRUB finds root by filesystem UUID, and the move doesn't change it.
+
+  d) Click Apply (green check). Wait until it finishes and don't interrupt it.
+     It moves about 17G of data.
+
+  e) Shut down, remove the USB, and boot normally.
+
+
+3. BACK IN LINUX: REMOVE THE WINDOWS BOOT OPTION
+------------------------------------------------
+  df -h /                                    # should now show ~476G
+  sudo efibootmgr -b 0001 -B                 # delete "Windows Boot Manager" entry
+  sudo rm -rf /boot/efi/EFI/Microsoft        # remove Windows bootloader files
+  sudo sed -i 's/^#\?GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=true/' /etc/default/grub
+  sudo update-grub
+
+  (Check first with "sudo efibootmgr" that 0001 is still "Windows Boot Manager".)
+
+
+IF IT DOESN'T BOOT AFTERWARD
+----------------------------
+Boot the Mint USB again, open a terminal, and run:
+
+  sudo mount /dev/nvme0n1p6 /mnt
+  sudo mount /dev/nvme0n1p1 /mnt/boot/efi
+  for d in dev proc sys; do sudo mount --bind /$d /mnt/$d; done
+  sudo chroot /mnt grub-install
+  sudo chroot /mnt update-grub
+
+Then reboot without the USB.
