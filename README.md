@@ -47,7 +47,7 @@ mfx export my.json            # writes my.mfproj
 sources, steppers/servos/shift-register outputs are dropped on import. Exported files use the
 documented MobiFlight JSON shape (round-trip tested against `.mfproj`/`.mcc` fixtures) but
 have not been opened in a real Windows MobiFlight yet. The board's own device layout
-(EEPROM config) is still uploaded with MobiFlight Connector.
+(EEPROM config) can be read and written with `mfx board-read` / `board-write`.
 
 TUI keys: `d` delete item, `x` export `.mfproj`,  up/down select, space toggle item, `s` save native JSON (`<project>.mfx.json`), `q` quit.
 
@@ -58,7 +58,11 @@ MAX7219 7-segment modules, I2C LCDs; X-Plane datarefs and commands; modifiers
 
 ## Not supported (skipped with a warning on import)
 Servos, steppers, shift-register outputs, analog inputs, non-X-Plane sources/actions,
-variable preconditions, firmware flashing, HID devices.
+variable preconditions, HID devices, firmware flashing on the Arduino Micro.
 
 Note: `.mfproj` JSON field names for LED/LCD/interpolation are inferred and only verified
 against the bundled fixtures.
+
+## Development
+See `docs/architecture.md` for the module layout and `docs/hardware-status.md` for what has
+been verified on real hardware.

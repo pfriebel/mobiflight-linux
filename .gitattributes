@@ -1,0 +1,5 @@
+* text=auto eol=lf
+
+# Real MobiFlight files: keep byte-for-byte as exported on Windows.
+/samples/**        -text
+/tests/fixtures/** -text

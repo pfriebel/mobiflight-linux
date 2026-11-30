@@ -1,7 +1,8 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use mfx::app::{App, Options};
-use mfx::{author, boards, config};
+use mfx::board::defs;
+use mfx::config::{self, author};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -116,7 +117,7 @@ enum Cmd {
     },
     /// Download MobiFlight firmware + avrdude (from a MobiFlight Connector release) into the cache
     FetchFirmware {
-        #[arg(long, default_value = mfx::flash::DEFAULT_RELEASE)]
+        #[arg(long, default_value = mfx::board::flash::DEFAULT_RELEASE)]
         release: String,
         /// Target directory (default: per-user cache)
         #[arg(long)]
@@ -187,7 +188,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(Cmd::Tui(cli.args)) {
         Cmd::Ports => {
-            for p in boards::discover() {
+            for p in defs::discover() {
                 let board = p.board.map(|b| b.info.friendly_name).unwrap_or_else(|| "unknown".into());
                 println!("{:<20} {:<40} {board}", p.port, p.description);
             }
@@ -236,35 +237,35 @@ fn main() -> Result<()> {
             }
         }
         Cmd::BoardRead { port, output } => {
-            let (info, cfg) = mfx::boardcfg::read(&port)?;
+            let (info, cfg) = mfx::board::layout::read(&port)?;
             let out = output.unwrap_or_else(|| PathBuf::from(format!("{}.mfmc", info.name)));
             cfg.save(&out)?;
             println!("{} '{}' ({}) fw {}: {} devices -> {}", info.kind, info.name, info.serial, info.version, cfg.devices.len(), out.display());
         }
         Cmd::BoardWrite { file, port, apply } => {
-            let cfg = mfx::mfmc::BoardConfig::load(&file)?;
+            let cfg = mfx::board::mfmc::BoardConfig::load(&file)?;
             let wire = cfg.to_wire()?;
             println!("{} '{}': {} devices\n{wire}", cfg.module_type, cfg.module_name, cfg.devices.len());
             if apply {
-                let info = mfx::boardcfg::write(&port, &cfg)?;
+                let info = mfx::board::layout::write(&port, &cfg)?;
                 println!("written and verified on {} ({})", info.name, info.serial);
             } else {
                 println!("dry run; pass --apply to write it to {port}");
             }
         }
         Cmd::FetchFirmware { release, dir } => {
-            let dir = dir.unwrap_or_else(mfx::flash::cache_dir);
-            mfx::flash::fetch(&release, &dir)?;
+            let dir = dir.unwrap_or_else(mfx::board::flash::cache_dir);
+            mfx::board::flash::fetch(&release, &dir)?;
             println!("MobiFlight {release} firmware and avrdude installed in {}", dir.display());
         }
         Cmd::BoardFlash { port, board_type, hex, version, reset, mobiflight_dir, avrdude, apply } => {
-            let opts = mfx::flash::FlashOpts { port: port.clone(), key: board_type, hex, version, reset, root: mobiflight_dir, avrdude };
-            for line in mfx::flash::describe(&opts)? {
+            let opts = mfx::board::flash::FlashOpts { port: port.clone(), key: board_type, hex, version, reset, root: mobiflight_dir, avrdude };
+            for line in mfx::board::flash::describe(&opts)? {
                 println!("{line}");
             }
             if !apply {
                 println!("dry run; pass --apply to flash {port}");
-            } else if let Some(info) = mfx::flash::flash(&opts)? {
+            } else if let Some(info) = mfx::board::flash::flash(&opts)? {
                 println!("flashed: {} '{}' ({}) fw {}", info.kind, info.name, info.serial, info.version);
             } else {
                 println!("reset firmware installed on {port}");
@@ -297,7 +298,7 @@ fn main() -> Result<()> {
                 }
                 None => PathBuf::from("mfx-project.json"),
             };
-            mfx::tui::run(start(&args)?, &save)?;
+            mfx::ui::tui::run(start(&args)?, &save)?;
         }
     }
     Ok(())

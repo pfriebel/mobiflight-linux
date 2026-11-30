@@ -1,10 +1,10 @@
 //! Application wiring: connects boards + X-Plane and pumps events into the engine.
 
 use crate::board::{Board, BoardApi, BoardEvent};
-use crate::boards;
+use crate::board::defs;
 use crate::config::Project;
 use crate::engine::Engine;
-use crate::xplane::{SimApi, SimEvent, XPlane};
+use crate::sim::xplane::{SimApi, SimEvent, XPlane};
 use anyhow::Result;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -56,8 +56,8 @@ impl App {
             }
         });
 
-        let targets: Vec<(String, Option<boards::Board>)> = if opts.ports.is_empty() {
-            boards::discover().into_iter().filter(|c| c.board.is_some()).map(|c| (c.port, c.board)).collect()
+        let targets: Vec<(String, Option<defs::Board>)> = if opts.ports.is_empty() {
+            defs::discover().into_iter().filter(|c| c.board.is_some()).map(|c| (c.port, c.board)).collect()
         } else {
             opts.ports.iter().map(|p| (p.clone(), None)).collect()
         };

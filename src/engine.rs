@@ -3,9 +3,9 @@
 
 use crate::board::{BoardApi, BoardEvent};
 use crate::config::{Action, Display, Input, InputKind, Item, ItemKind, Modifier, Output, Precondition, Project};
-use crate::device::Kind;
-use crate::expr::{self, Value, Vars};
-use crate::xplane::SimApi;
+use crate::board::device::Kind;
+use crate::config::expr::{self, Value, Vars};
+use crate::sim::xplane::SimApi;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -457,7 +457,7 @@ mod tests {
     use super::*;
     use crate::board::BoardInfo;
     use crate::config::import_mcc;
-    use crate::device::parse_config;
+    use crate::board::device::parse_config;
     use std::sync::Mutex;
 
     #[derive(Default)]
