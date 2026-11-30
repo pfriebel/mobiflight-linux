@@ -96,13 +96,27 @@ fn vid_pid(pattern: &str) -> Option<(u16, u16)> {
     Some((hex("VID_")?, hex("PID_")?))
 }
 
+/// Finds the board definition for a USB id. Generic USB-serial chips (FTDI, CH340, ...)
+/// are listed by several definitions; then the result is a merged definition named after
+/// all of them, with the most patient connection settings. The real board type is only
+/// known after the handshake, from the firmware.
 pub fn match_usb(vid: u16, pid: u16) -> Option<Board> {
-    all().into_iter().find(|b| {
+    let mut matches = all().into_iter().filter(|b| {
         b.hardware_ids
             .iter()
             .filter_map(|p| vid_pid(&p.to_uppercase()))
             .any(|(v, p)| v == vid && p == pid)
-    })
+    });
+    let mut board = matches.next()?;
+    for other in matches {
+        board.info.friendly_name = format!("{} / {}", board.info.friendly_name, other.info.friendly_name);
+        let (c, o) = (&mut board.connection, &other.connection);
+        c.connection_delay = c.connection_delay.max(o.connection_delay);
+        c.extra_connection_retry |= o.extra_connection_retry;
+        c.delay_after_firmware_update = c.delay_after_firmware_update.max(o.delay_after_firmware_update);
+        board.avr_dude_settings = None; // ambiguous; flashing needs an explicit --type
+    }
+    Some(board)
 }
 
 #[derive(Debug, Clone)]
@@ -156,5 +170,16 @@ mod tests {
         );
         assert!(match_usb(0x1a86, 0x7523).unwrap().info.friendly_name.contains("Nano"));
         assert!(match_usb(0x1234, 0x5678).is_none());
+    }
+
+    #[test]
+    fn shared_ftdi_id_is_ambiguous() {
+        let b = match_usb(0x0403, 0x6001).unwrap();
+        for name in ["Mega", "Nano", "Uno"] {
+            assert!(b.info.friendly_name.contains(name), "{}", b.info.friendly_name);
+        }
+        assert_eq!(b.connection.connection_delay, 2000);
+        assert!(b.connection.extra_connection_retry);
+        assert!(b.avr_dude_settings.is_none());
     }
 }
