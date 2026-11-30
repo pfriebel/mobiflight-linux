@@ -4,10 +4,7 @@ use super::*;
 
 pub fn import_mcc(xml: &str, name: &str) -> Result<Import> {
     let doc = roxmltree::Document::parse(xml).context("invalid XML")?;
-    let mut project = Project {
-        name: name.to_string(),
-        items: vec![],
-    };
+    let mut project = Project::new(name);
     let mut warnings = Vec::new();
     for section in doc.root_element().children().filter(|n| n.is_element()) {
         let is_output = match section.tag_name().name() {
@@ -43,13 +40,12 @@ pub fn import_mcc(xml: &str, name: &str) -> Result<Import> {
                     kind,
                     preconditions: xml_preconditions(settings),
                     config_refs: xml_refs(settings),
+                    file: 0,
+                    origin: None,
                 }),
                 Ok(None) => {}
-                Err(e) => {
-                    if active {
-                        skip_note(&mut warnings, &description, &e.to_string());
-                    }
-                }
+                // .mcc items can't be carried over verbatim into .mfproj, so they are lost.
+                Err(e) => skip_note(&mut warnings, &description, &format!("{e} (dropped)")),
             }
         }
     }

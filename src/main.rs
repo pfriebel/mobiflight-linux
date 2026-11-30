@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 struct Cli {
     #[command(subcommand)]
     command: Option<Cmd>,
-    /// Project file to open in the editor (.mfproj, .mcc, or native .json)
+    /// Project to open in the editor (.mfproj, or a legacy .mcc to convert)
     project: Option<PathBuf>,
 }
 
@@ -22,22 +22,16 @@ struct Cli {
 enum Cmd {
     /// List serial ports and detected MobiFlight boards
     Ports,
-    /// Import a .mcc/.mfproj file; print a summary and optionally write native JSON
-    Import {
-        file: PathBuf,
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-    },
-    /// Check that a project loads and show unsupported items
+    /// Check that a .mfproj/.mcc loads and list items mfx can't edit
     Validate { file: PathBuf },
-    /// Write a MobiFlight .mfproj (for MobiFlight Connector on Windows) from any supported project file
+    /// Convert a legacy .mcc to .mfproj (or rewrite a .mfproj)
     Export {
         file: PathBuf,
         /// Output path (default: input name with .mfproj extension)
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Create an empty native project file
+    /// Create an empty .mfproj
     New {
         file: PathBuf,
         #[arg(long)]
@@ -45,7 +39,7 @@ enum Cmd {
     },
     /// Add an output (LED pin or 7-segment) driven by an X-Plane dataref
     AddOutput {
-        /// Native project (.json); created if missing
+        /// Project (.mfproj); created if missing
         file: PathBuf,
         #[arg(long)]
         name: String,
@@ -72,6 +66,7 @@ enum Cmd {
     },
     /// Add a button or encoder that writes a dataref or runs an X-Plane command
     AddInput {
+        /// Project (.mfproj); created if missing
         file: PathBuf,
         #[arg(long)]
         name: String,
@@ -87,7 +82,7 @@ enum Cmd {
         #[arg(long = "on")]
         on: Vec<String>,
     },
-    /// Remove all items with the given name
+    /// Remove all items with the given name from a .mfproj
     Remove { file: PathBuf, name: String },
     /// Read the device layout stored on a board and save it as a MobiFlight .mfmc
     BoardRead {
@@ -141,7 +136,7 @@ enum Cmd {
     },
     /// Open the interactive editor
     Tui {
-        /// Project file (.mfproj, .mcc, or native .json); starts empty if omitted
+        /// Project (.mfproj, or a legacy .mcc to convert); starts empty if omitted
         project: Option<PathBuf>,
     },
 }
@@ -149,27 +144,42 @@ enum Cmd {
 fn summarize(imp: &config::Import) {
     use config::ItemKind::*;
     let items = &imp.project.items;
-    let outs = items.iter().filter(|i| matches!(i.kind, Output(_))).count();
+    let count = |f: fn(&config::ItemKind) -> bool| items.iter().filter(|i| f(&i.kind)).count();
     println!(
-        "{}: {} outputs, {} inputs imported",
+        "{}: {} outputs, {} inputs, {} not editable (kept as-is)",
         imp.project.name,
-        outs,
-        items.len() - outs
+        count(|k| matches!(k, Output(_))),
+        count(|k| matches!(k, Input(_))),
+        count(|k| matches!(k, Unsupported { .. })),
     );
     for w in &imp.warnings {
         println!("  warning: {w}");
     }
 }
 
+fn stem(file: &Path) -> String {
+    file.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Commands that edit a project write it back in place, so they only accept `.mfproj`.
+fn require_mfproj(file: &Path) -> Result<()> {
+    if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("mfproj")) {
+        return Ok(());
+    }
+    bail!(
+        "{} is not a .mfproj; editing commands only change .mfproj files (convert a .mcc with `mfx export`)",
+        file.display()
+    )
+}
+
 fn load_or_new(file: &Path) -> Result<config::Project> {
+    require_mfproj(file)?;
     if file.exists() {
         return Ok(config::load_any(file)?.project);
     }
-    let name = file
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    Ok(config::Project { name, items: vec![] })
+    Ok(config::Project::new(&stem(file)))
 }
 
 fn main() -> Result<()> {
@@ -189,17 +199,18 @@ fn main() -> Result<()> {
             let imp = config::load_any(&file)?;
             summarize(&imp);
             let out = output.unwrap_or_else(|| file.with_extension("mfproj"));
+            if out.exists() && out != file {
+                bail!("{} already exists; pass -o to choose another name", out.display());
+            }
             imp.project.save_mfproj(&out)?;
             println!("wrote {} ({} items)", out.display(), imp.project.items.len());
         }
         Cmd::New { file, name } => {
+            require_mfproj(&file)?;
             if file.exists() {
                 bail!("{} already exists", file.display());
             }
-            let name = name
-                .or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned()))
-                .unwrap_or_default();
-            config::Project { name, items: vec![] }.save_native(&file)?;
+            config::Project::new(&name.unwrap_or_else(|| stem(&file))).save_mfproj(&file)?;
             println!("created {}", file.display());
         }
         Cmd::AddOutput {
@@ -222,7 +233,7 @@ fn main() -> Result<()> {
                 target,
                 transform.as_deref(),
             ));
-            project.save_native(&file)?;
+            project.save_mfproj(&file)?;
             println!("added output '{name}' ({} items)", project.items.len());
         }
         Cmd::AddInput {
@@ -237,22 +248,15 @@ fn main() -> Result<()> {
             project
                 .items
                 .push(author::input_item(&name, &controller, &device, encoder, &on)?);
-            project.save_native(&file)?;
+            project.save_mfproj(&file)?;
             println!("added input '{name}' ({} items)", project.items.len());
         }
         Cmd::Remove { file, name } => {
+            require_mfproj(&file)?;
             let mut project = config::load_any(&file)?.project;
             let n = author::remove_by_name(&mut project, &name);
-            project.save_native(&file)?;
+            project.save_mfproj(&file)?;
             println!("removed {n} item(s)");
-        }
-        Cmd::Import { file, output } => {
-            let imp = config::load_any(&file)?;
-            summarize(&imp);
-            if let Some(out) = output {
-                imp.project.save_native(&out)?;
-                println!("wrote {}", out.display());
-            }
         }
         Cmd::BoardRead { port, output } => {
             let (info, cfg) = mfx::board::layout::read(&port)?;
@@ -328,11 +332,15 @@ fn main() -> Result<()> {
         Cmd::Tui { project } => {
             let (project, save_to) = match &project {
                 Some(p) => {
+                    let save_to = p.with_extension("mfproj");
+                    if &save_to != p && save_to.exists() {
+                        bail!("{} already exists; open that instead", save_to.display());
+                    }
                     let imp = config::load_any(p)?;
                     summarize(&imp);
-                    (imp.project, p.with_extension("mfx.json"))
+                    (imp.project, save_to)
                 }
-                None => (config::Project::default(), PathBuf::from("mfx-project.json")),
+                None => (config::Project::new("untitled"), PathBuf::from("untitled.mfproj")),
             };
             mfx::ui::tui::run(mfx::ui::tui::Editor::new(project, save_to))?;
         }

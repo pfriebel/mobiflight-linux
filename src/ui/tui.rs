@@ -1,4 +1,4 @@
-//! Terminal UI for editing a project offline: detected boards, item list, item details.
+//! Terminal UI for editing a `.mfproj` offline: detected boards, item list, item details.
 
 use crate::board::defs::{self, PortCandidate};
 use crate::config::{Display, Item, ItemKind, Modifier, Project};
@@ -15,7 +15,7 @@ use std::time::Duration;
 /// Editing state, independent of the terminal so it can be unit tested.
 pub struct Editor {
     pub project: Project,
-    /// Native project file written by `s`.
+    /// `.mfproj` written by `s`.
     pub save_to: PathBuf,
     pub dirty: bool,
     pub status: String,
@@ -51,20 +51,12 @@ impl Editor {
     }
 
     pub fn save(&mut self) {
-        self.status = match self.project.save_native(&self.save_to) {
+        self.status = match self.project.save_mfproj(&self.save_to) {
             Ok(()) => {
                 self.dirty = false;
                 format!("saved {}", self.save_to.display())
             }
             Err(e) => format!("save failed: {e}"),
-        };
-    }
-
-    pub fn export(&mut self) {
-        let out = self.save_to.with_extension("mfproj");
-        self.status = match self.project.save_mfproj(&out) {
-            Ok(()) => format!("exported {}", out.display()),
-            Err(e) => format!("export failed: {e}"),
         };
     }
 
@@ -92,6 +84,7 @@ fn summary(kind: &ItemKind) -> String {
             };
             format!("OUT {target}")
         }
+        ItemKind::Unsupported { .. } => "--- not editable".into(),
     }
 }
 
@@ -143,6 +136,12 @@ fn details(it: &Item) -> Vec<Line<'static>> {
                     },
                 ));
             }
+        }
+        ItemKind::Unsupported { reason } => {
+            l.push(kv("editable", format!("no: {reason}")));
+            l.push(Line::from(
+                "Kept unchanged when saving; edit it in MobiFlight Connector.",
+            ));
         }
         ItemKind::Input(i) => {
             l.push(kv("device", format!("{} ({:?})", i.key, i.kind)));
@@ -257,7 +256,7 @@ fn draw(f: &mut Frame, ed: &Editor, state: &mut ListState) {
         cols[1],
     );
 
-    let help = "space toggle  d delete  s save  x export .mfproj  r rescan  q quit";
+    let help = "space toggle  d delete  s save  r rescan  q quit";
     let status = if ed.status.is_empty() { help } else { ed.status.as_str() };
     f.render_widget(Paragraph::new(status), rows[2]);
 }
@@ -303,7 +302,6 @@ pub fn run(mut ed: Editor) -> Result<()> {
                     state.select(Some(sel.min(ed.project.items.len().saturating_sub(1))));
                 }
                 KeyCode::Char('s') => ed.save(),
-                KeyCode::Char('x') => ed.export(),
                 KeyCode::Char('r') => {
                     ed.ports = defs::discover();
                     ed.status = format!("{} serial port(s) found", ed.ports.len());
@@ -335,7 +333,7 @@ mod tests {
                 None,
             ));
         }
-        Editor::new(p, PathBuf::from("/nonexistent/x.json"))
+        Editor::new(p, PathBuf::from("/nonexistent/x.mfproj"))
     }
 
     #[test]

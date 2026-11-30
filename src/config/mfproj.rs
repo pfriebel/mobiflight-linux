@@ -8,58 +8,67 @@ fn s<'a>(v: &'a Json, key: &str) -> &'a str {
 
 pub fn import_mfproj(text: &str) -> Result<Import> {
     let root: Json = serde_json::from_str(text).context("invalid JSON project")?;
-    let mut project = Project {
-        name: s(&root, "Name").to_string(),
-        items: vec![],
-    };
+    let mut project = Project::new(s(&root, "Name"));
     let mut warnings = Vec::new();
     if let Some(sim) = root.get("Sim").and_then(Json::as_str) {
         if !sim.eq_ignore_ascii_case("xplane") {
-            warnings.push(format!("project targets '{sim}', only X-Plane items are imported"));
+            warnings.push(format!("project targets '{sim}'; only X-Plane items are editable"));
         }
     }
-    let files = root
+    for (file, cf) in root
         .get("ConfigFiles")
         .and_then(Json::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for file in &files {
-        for it in file.get("ConfigItems").and_then(Json::as_array).into_iter().flatten() {
-            let name = s(it, "Name").to_string();
-            let active = it.get("Active").and_then(Json::as_bool).unwrap_or(true);
-            let result = match s(it, "Type") {
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        for it in cf.get("ConfigItems").and_then(Json::as_array).into_iter().flatten() {
+            let parsed = match s(it, "Type") {
                 "OutputConfigItem" => json_output(it),
                 "InputConfigItem" => json_input(it),
                 other => Err(anyhow!("item type '{other}'")),
             };
-            match result {
-                Ok(Some((controller, kind))) => project.items.push(Item {
-                    guid: s(it, "GUID").to_string(),
-                    name,
-                    active,
-                    controller,
-                    kind,
-                    preconditions: json_preconditions(it),
-                    config_refs: json_refs(it),
-                }),
-                Ok(None) => {}
-                Err(e) if active => skip_note(&mut warnings, &name, &e.to_string()),
-                Err(_) => {}
-            }
+            let (controller, kind, preconditions, config_refs) = match parsed {
+                Ok((controller, kind)) => (controller, kind, json_preconditions(it), json_refs(it)),
+                Err(e) => {
+                    warnings.push(format!("kept '{}' unchanged (not editable): {e}", s(it, "Name")));
+                    let kind = ItemKind::Unsupported { reason: e.to_string() };
+                    (controller_of(it), kind, vec![], vec![])
+                }
+            };
+            let mut item = Item {
+                guid: s(it, "GUID").to_string(),
+                name: s(it, "Name").to_string(),
+                active: it.get("Active").and_then(Json::as_bool).unwrap_or(true),
+                controller,
+                kind,
+                preconditions,
+                config_refs,
+                file,
+                origin: None,
+            };
+            item.origin = Some(Origin {
+                raw: it.clone(),
+                baseline: item_json(&item),
+            });
+            project.items.push(item);
         }
     }
+    project.source = Some(root);
     Ok(Import { project, warnings })
 }
 
+/// Controller id in the `"<name>/ <serial>"` form also used by `.mcc` files.
 fn controller_of(it: &Json) -> String {
     let c = it.get("Controller").cloned().unwrap_or(Json::Null);
-    match s(&c, "Serial") {
-        "" => s(it, "ModuleSerial").to_string(),
-        serial => serial.to_string(),
+    match (s(&c, "Name"), s(&c, "Serial")) {
+        (_, "") => s(it, "ModuleSerial").to_string(),
+        ("", serial) => serial.to_string(),
+        (name, serial) => format!("{name}/ {serial}"),
     }
 }
 
-fn json_output(it: &Json) -> Result<Option<(String, ItemKind)>> {
+fn json_output(it: &Json) -> Result<(String, ItemKind)> {
     let source = it.get("Source").ok_or_else(|| anyhow!("no source"))?;
     if s(source, "Type") != "XplaneSource" {
         bail!("source '{}' is not X-Plane", s(source, "Type"));
@@ -178,17 +187,17 @@ fn json_output(it: &Json) -> Result<Option<(String, ItemKind)>> {
             other => bail!("display type '{other}' is not supported"),
         },
     };
-    Ok(Some((
+    Ok((
         controller_of(it),
         ItemKind::Output(Output {
             dataref,
             modifiers,
             display,
         }),
-    )))
+    ))
 }
 
-fn json_input(it: &Json) -> Result<Option<(String, ItemKind)>> {
+fn json_input(it: &Json) -> Result<(String, ItemKind)> {
     let dev = it.get("Device").ok_or_else(|| anyhow!("no device"))?;
     let name = s(dev, "Name");
     let (container, kind) = match s(dev, "Type") {
@@ -229,10 +238,7 @@ fn json_input(it: &Json) -> Result<Option<(String, ItemKind)>> {
             other => bail!("action '{other}' is not X-Plane"),
         }
     }
-    if actions.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some((controller_of(it), ItemKind::Input(Input { key, kind, actions }))))
+    Ok((controller_of(it), ItemKind::Input(Input { key, kind, actions })))
 }
 
 fn json_preconditions(it: &Json) -> Vec<Precondition> {
@@ -275,10 +281,14 @@ fn controller_json(controller: &str) -> Json {
     serde_json::json!({ "Name": name, "Serial": serial })
 }
 
+/// The `.mfproj` JSON mfx generates for an item (without the item's original JSON).
 fn item_json(it: &Item) -> Json {
     use serde_json::json;
     let mut obj =
         match &it.kind {
+            ItemKind::Unsupported { .. } => {
+                return json!({"GUID": it.guid, "Active": it.active, "Name": it.name});
+            }
             ItemKind::Output(o) => {
                 let modifiers: Vec<Json> = o
                 .modifiers
@@ -403,25 +413,84 @@ fn item_json(it: &Item) -> Json {
     obj
 }
 
-impl Project {
-    /// Builds a MobiFlight `.mfproj` document that MobiFlight Connector on Windows can open.
-    pub fn to_mfproj(&self) -> Json {
-        let items: Vec<Json> = self.items.iter().map(item_json).collect();
-        serde_json::json!({
-            "Name": self.name,
-            "Sim": "xplane",
-            "Aircraft": [],
-            "Features": {"FSUIPC": false, "ProSim": false},
-            "ConfigFiles": [{
-                "Label": self.name, "FileName": null, "ReferenceOnly": false,
-                "EmbedContent": true, "ConfigItems": items
-            }],
-            "_version": "0.10"
-        })
+/// Three-way merge: starting from the original `raw` JSON, apply only the parts of
+/// `generated` that differ from `baseline` (what mfx generated at import time).
+/// Fields mfx doesn't model are left as they were.
+fn merge(raw: &Json, baseline: &Json, generated: &Json) -> Json {
+    if generated == baseline {
+        return raw.clone();
     }
+    let (Json::Object(r), Json::Object(b), Json::Object(g)) = (raw, baseline, generated) else {
+        return generated.clone();
+    };
+    // A different device/source type is a different object, not an edit of the old one.
+    if b.get("Type") != g.get("Type") {
+        return generated.clone();
+    }
+    let mut out = r.clone();
+    for (k, gv) in g {
+        let v = match (r.get(k), b.get(k)) {
+            (Some(rv), Some(bv)) => merge(rv, bv, gv),
+            // mfx generates it but the file didn't have it, and it wasn't edited.
+            (None, Some(bv)) if bv == gv => continue,
+            _ => gv.clone(),
+        };
+        out.insert(k.clone(), v);
+    }
+    for k in b.keys().filter(|k| !g.contains_key(*k)) {
+        out.shift_remove(k);
+    }
+    Json::Object(out)
+}
 
-    pub fn save_mfproj(&self, path: &Path) -> Result<()> {
-        std::fs::write(path, serde_json::to_string_pretty(&self.to_mfproj())?)?;
-        Ok(())
+fn export_item(it: &Item) -> Json {
+    let generated = item_json(it);
+    match &it.origin {
+        Some(o) => merge(&o.raw, &o.baseline, &generated),
+        None => generated,
+    }
+}
+
+impl Project {
+    /// Builds the `.mfproj` document. Projects read from a `.mfproj` keep everything
+    /// outside the edited fields exactly as it was.
+    pub fn to_mfproj(&self) -> Json {
+        let mut root = self.source.clone().unwrap_or_else(|| {
+            serde_json::json!({
+                "Name": self.name,
+                "Sim": "xplane",
+                "Aircraft": [],
+                "Features": {"FSUIPC": false, "ProSim": false},
+                "ConfigFiles": [],
+                "_version": "0.10"
+            })
+        });
+        if root.get("Name").and_then(Json::as_str) != Some(self.name.as_str()) {
+            root["Name"] = Json::from(self.name.clone());
+        }
+        let files = root
+            .as_object_mut()
+            .expect("mfproj root is an object")
+            .entry("ConfigFiles")
+            .or_insert_with(|| Json::Array(vec![]));
+        if !files.is_array() {
+            *files = Json::Array(vec![]);
+        }
+        let files = files.as_array_mut().unwrap();
+        if files.is_empty() {
+            files.push(serde_json::json!({
+                "Label": self.name, "FileName": null, "ReferenceOnly": false, "EmbedContent": true, "ConfigItems": []
+            }));
+        }
+        let mut per_file = vec![Vec::new(); files.len()];
+        for it in &self.items {
+            per_file[it.file.min(files.len() - 1)].push(export_item(it));
+        }
+        for (f, items) in files.iter_mut().zip(per_file) {
+            if f.get("ConfigItems").is_some() || !items.is_empty() {
+                f["ConfigItems"] = Json::Array(items);
+            }
+        }
+        root
     }
 }

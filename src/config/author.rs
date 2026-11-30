@@ -81,6 +81,8 @@ pub fn output_item(name: &str, controller: &str, dataref: &str, target: Target, 
         }),
         preconditions: vec![],
         config_refs: vec![],
+        file: 0,
+        origin: None,
     }
 }
 
@@ -138,6 +140,8 @@ pub fn input_item(name: &str, controller: &str, key: &str, encoder: bool, action
         }),
         preconditions: vec![],
         config_refs: vec![],
+        file: 0,
+        origin: None,
     })
 }
 
@@ -153,10 +157,7 @@ mod tests {
 
     #[test]
     fn built_items_survive_mfproj_export() {
-        let mut p = Project {
-            name: "t".into(),
-            items: vec![],
-        };
+        let mut p = Project::new("t");
         let t = parse_target(None, false, Some("MAX1:2"), &[0, 1, 2]).unwrap();
         p.items
             .push(output_item("Alt", "Board/ SN-1", "sim/alt", t, Some("$ / 10")));
@@ -165,7 +166,7 @@ mod tests {
         let back = crate::config::import_mfproj(&p.to_mfproj().to_string()).unwrap();
         assert!(back.warnings.is_empty(), "{:?}", back.warnings);
         assert_eq!(back.project.items.len(), 2);
-        assert_eq!(back.project.items[0].controller, "SN-1");
+        assert_eq!(back.project.items[0].controller, "Board/ SN-1");
     }
 
     #[test]
