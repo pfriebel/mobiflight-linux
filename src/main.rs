@@ -108,6 +108,7 @@ enum Cmd {
     },
     /// Download MobiFlight firmware + avrdude (from a MobiFlight Connector release) into the cache
     FetchFirmware {
+        /// MobiFlight Connector version; match the one on your Windows machine
         #[arg(long, default_value = mfx::board::flash::DEFAULT_RELEASE)]
         release: String,
         /// Target directory (default: per-user cache)
@@ -121,10 +122,13 @@ enum Cmd {
         /// Board family: nano, uno or mega (a blank board can't be auto-detected)
         #[arg(long = "type")]
         board_type: String,
-        /// Firmware file (default: latest for the board type from the fetched release)
+        /// Firmware file (default: the one the MobiFlight release ships for the board type)
         #[arg(long)]
         hex: Option<PathBuf>,
-        /// Firmware version, e.g. 3.1.4
+        /// MobiFlight Connector version to take the firmware from (see `fetch-firmware`)
+        #[arg(long, default_value = mfx::board::flash::DEFAULT_RELEASE)]
+        release: String,
+        /// Firmware version, e.g. 3.1.4 (default: the one the release ships)
         #[arg(long)]
         version: Option<String>,
         /// Install the reset firmware (wipes MobiFlight from the board)
@@ -316,17 +320,15 @@ fn main() -> Result<()> {
             }
         }
         Cmd::FetchFirmware { release, dir } => {
-            let dir = dir.unwrap_or_else(mfx::board::flash::cache_dir);
+            let dir = dir.unwrap_or_else(|| mfx::board::flash::cache_dir().join(&release));
             mfx::board::flash::fetch(&release, &dir)?;
-            println!(
-                "MobiFlight {release} firmware and avrdude installed in {}",
-                dir.display()
-            );
+            println!("MobiFlight {release} firmware installed in {}", dir.display());
         }
         Cmd::BoardFlash {
             port,
             board_type,
             hex,
+            release,
             version,
             reset,
             mobiflight_dir,
@@ -337,6 +339,7 @@ fn main() -> Result<()> {
                 port: port.clone(),
                 key: board_type,
                 hex,
+                release: Some(release),
                 version,
                 reset,
                 root: mobiflight_dir,

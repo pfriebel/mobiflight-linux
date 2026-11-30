@@ -1,6 +1,7 @@
 //! Installing MobiFlight firmware on a blank board with `avrdude`, as MobiFlight Connector does.
-//! Firmware `.hex` files and a bundled `avrdude` come from a MobiFlight Connector release
-//! (`mfx fetch-firmware`) or an existing install (`--mobiflight-dir`).
+//! Firmware `.hex` files come from a MobiFlight Connector release (`mfx fetch-firmware`), cached
+//! per release so the firmware can match the Connector version used on Windows, or from an
+//! existing install (`--mobiflight-dir`).
 
 use crate::board::defs::{self, AvrDudeSettings};
 use anyhow::{anyhow, bail, Context, Result};
@@ -16,7 +17,10 @@ pub struct FlashOpts {
     /// Firmware family: nano, uno or mega.
     pub key: String,
     pub hex: Option<PathBuf>,
+    /// Firmware version; defaults to the one `release` ships.
     pub version: Option<String>,
+    /// MobiFlight Connector release to take the firmware from; defaults to [`DEFAULT_RELEASE`].
+    pub release: Option<String>,
     /// Install the board reset (wipe) firmware instead of MobiFlight.
     pub reset: bool,
     pub root: Option<PathBuf>,
@@ -34,14 +38,116 @@ pub fn cache_dir() -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir).join("mfx").join("mobiflight")
 }
 
-fn resolve_root(opt: &Option<PathBuf>) -> Option<PathBuf> {
+/// Full path of an executable found on `PATH`.
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// Where a downloaded MobiFlight Connector release is kept.
+pub fn release_dir(release: &str) -> PathBuf {
+    let dir = cache_dir().join(release);
+    // mfx before per-release folders unpacked DEFAULT_RELEASE straight into the cache folder.
+    if release == DEFAULT_RELEASE && !dir.join("firmware").is_dir() && cache_dir().join("firmware").is_dir() {
+        return cache_dir();
+    }
+    dir
+}
+
+/// Releases already downloaded, newest first.
+pub fn downloaded_releases() -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(cache_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("firmware").is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    if cache_dir().join("firmware").is_dir() && !out.iter().any(|r| r == DEFAULT_RELEASE) {
+        out.push(DEFAULT_RELEASE.to_string());
+    }
+    sort_releases(&mut out);
+    out
+}
+
+/// Sorts version strings like `11.3.1.5` newest first.
+pub fn sort_releases(v: &mut [String]) {
+    let key = |s: &String| -> Vec<u64> { s.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
+    v.sort_by_key(|s| std::cmp::Reverse(key(s)));
+}
+
+/// Firmware version a downloaded release installs on boards of family `key`, read from the
+/// release's own board definitions (what MobiFlight Connector of that version expects).
+pub fn release_firmware_version(dir: &Path, key: &str) -> Option<String> {
+    let base = format!("mobiflight_{}", key.to_lowercase());
+    std::fs::read_dir(dir.join("Boards"))
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".board.json"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|s| serde_json::from_str::<defs::Board>(&s).ok())
+        .find(|b| b.info.firmware_base_name == base)
+        .map(|b| b.info.latest_firmware_version)
+        .filter(|v| !v.is_empty())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub prerelease: bool,
+    /// Publication date, `YYYY-MM-DD`.
+    pub date: String,
+}
+
+/// Recent MobiFlight Connector releases on GitHub, newest first.
+pub fn list_releases() -> Result<Vec<Release>> {
+    let out = Command::new("curl")
+        .args([
+            "-fsSL",
+            "https://api.github.com/repos/MobiFlight/MobiFlight-Connector/releases?per_page=40",
+        ])
+        .output()
+        .context("cannot run curl")?;
+    if !out.status.success() {
+        bail!(
+            "cannot list MobiFlight releases: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    parse_releases(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_releases(json: &str) -> Result<Vec<Release>> {
+    let v: serde_json::Value = serde_json::from_str(json).context("unexpected reply from GitHub")?;
+    let list = v.as_array().ok_or_else(|| anyhow!("unexpected reply from GitHub"))?;
+    Ok(list
+        .iter()
+        .filter(|r| {
+            r["assets"].as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|a| a["name"].as_str().is_some_and(|n| n.ends_with(".zip")))
+            })
+        })
+        .filter_map(|r| {
+            Some(Release {
+                version: r["tag_name"].as_str()?.to_string(),
+                prerelease: r["prerelease"].as_bool().unwrap_or(false),
+                date: r["published_at"].as_str().unwrap_or("").chars().take(10).collect(),
+            })
+        })
+        .collect())
+}
+
+fn resolve_root(opt: &Option<PathBuf>, release: &str) -> Option<PathBuf> {
     opt.clone()
         .or_else(|| std::env::var_os("MFX_MOBIFLIGHT_DIR").map(PathBuf::from))
-        .or_else(|| Some(cache_dir()))
+        .or_else(|| Some(release_dir(release)))
         .filter(|p| p.join("firmware").is_dir())
 }
 
-/// Downloads a MobiFlight Connector release (firmware + avrdude) into `dir`.
+/// Downloads a MobiFlight Connector release into `dir`, keeping only the firmware and board
+/// definitions (plus the bundled avrdude on Windows).
 pub fn fetch(release: &str, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let zip = dir.join("release.zip");
@@ -59,11 +165,18 @@ pub fn fetch(release: &str, dir: &Path) -> Result<()> {
         bail!("download failed: {url}");
     }
     let status = if cfg!(windows) {
-        Command::new("tar").arg("-xf").arg(&zip).arg("-C").arg(dir).status()
+        Command::new("tar")
+            .arg("-xf")
+            .arg(&zip)
+            .arg("-C")
+            .arg(dir)
+            .args(["firmware", "Boards", "Arduino/hardware/tools/avr"])
+            .status()
     } else {
         Command::new("unzip")
             .args(["-oq"])
             .arg(&zip)
+            .args(["firmware/*", "Boards/*"])
             .arg("-d")
             .arg(dir)
             .status()
@@ -128,26 +241,8 @@ fn plan(o: &FlashOpts) -> Result<Plan> {
             settings.programmer
         );
     }
-    let root = resolve_root(&o.root);
-    let hex = match (&o.hex, &root) {
-        (Some(h), _) => h.clone(),
-        (None, Some(r)) => {
-            let file = if o.reset {
-                board.info.reset_firmware_file.clone()
-            } else {
-                let v = o
-                    .version
-                    .clone()
-                    .unwrap_or_else(|| board.info.latest_firmware_version.clone());
-                format!("{}_{}.hex", board.info.firmware_base_name, v.replace('.', "_"))
-            };
-            r.join("firmware").join(file)
-        }
-        (None, None) => bail!("no firmware found: run `mfx fetch-firmware`, or pass --hex / --mobiflight-dir"),
-    };
-    if !hex.is_file() {
-        bail!("firmware file not found: {}", hex.display());
-    }
+    let release = o.release.as_deref().unwrap_or(DEFAULT_RELEASE);
+    let root = resolve_root(&o.root, release);
     let (avrdude, conf) = match (&o.avrdude, &root) {
         (Some(a), _) => (a.clone(), None),
         (None, Some(r)) => {
@@ -162,6 +257,33 @@ fn plan(o: &FlashOpts) -> Result<Plan> {
         }
         (None, None) => (PathBuf::from("avrdude"), None),
     };
+    // Checked before the firmware file: installing avrdude happens outside mfx.
+    if o.avrdude.is_none() && conf.is_none() && find_in_path("avrdude").is_none() {
+        bail!("avrdude is not installed: run `sudo apt install avrdude` (or your distribution's package)");
+    }
+    let hex = match (&o.hex, &root) {
+        (Some(h), _) => h.clone(),
+        (None, Some(r)) => {
+            let file = if o.reset {
+                board.info.reset_firmware_file.clone()
+            } else {
+                let v = o
+                    .version
+                    .clone()
+                    .or_else(|| release_firmware_version(r, &o.key))
+                    .unwrap_or_else(|| board.info.latest_firmware_version.clone());
+                format!("{}_{}.hex", board.info.firmware_base_name, v.replace('.', "_"))
+            };
+            r.join("firmware").join(file)
+        }
+        (None, None) => bail!(
+            "no firmware found for MobiFlight {release}: run `mfx fetch-firmware --release {release}`, \
+             or pass --hex / --mobiflight-dir"
+        ),
+    };
+    if !hex.is_file() {
+        bail!("firmware file not found: {}", hex.display());
+    }
     Ok(Plan {
         avrdude,
         conf,
@@ -258,6 +380,48 @@ mod tests {
         } else {
             assert_eq!(a, expected);
         }
+    }
+
+    #[test]
+    fn release_versions_sort_newest_first() {
+        let mut v: Vec<String> = ["11.2.0", "11.3.1", "11.3.1.5", "9.9", "11.10.0"]
+            .map(String::from)
+            .to_vec();
+        sort_releases(&mut v);
+        assert_eq!(v, ["11.10.0", "11.3.1.5", "11.3.1", "11.2.0", "9.9"]);
+    }
+
+    #[test]
+    fn parses_github_release_list() {
+        let json = r#"[
+            {"tag_name":"11.3.1.5","prerelease":true,"published_at":"2026-11-28T10:00:00Z",
+             "assets":[{"name":"MobiFlightConnector-11.3.1.5.zip"}]},
+            {"tag_name":"11.3.1","prerelease":false,"published_at":"2026-10-06T10:00:00Z",
+             "assets":[{"name":"MobiFlightConnector-11.3.1.zip"}]},
+            {"tag_name":"docs","prerelease":false,"published_at":"2026-01-01T00:00:00Z","assets":[]}
+        ]"#;
+        let r = parse_releases(json).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(
+            r[1],
+            Release {
+                version: "11.3.1".into(),
+                prerelease: false,
+                date: "2026-10-06".into()
+            }
+        );
+        assert!(r[0].prerelease);
+    }
+
+    #[test]
+    fn firmware_version_comes_from_the_release() {
+        let dir = std::env::temp_dir().join(format!("mfx-release-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Boards")).unwrap();
+        let nano = include_str!("../../boards/arduino_nano.board.json").replace("\"3.1.4\"", "\"3.2.0\"");
+        std::fs::write(dir.join("Boards/arduino_nano.board.json"), nano).unwrap();
+        assert_eq!(release_firmware_version(&dir, "nano").as_deref(), Some("3.2.0"));
+        assert_eq!(release_firmware_version(&dir, "mega"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

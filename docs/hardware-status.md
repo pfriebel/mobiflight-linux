@@ -8,7 +8,7 @@ real files or fakes only; **inferred** = written from documentation or guesswork
 
 | Area | Status | Notes |
 |---|---|---|
-| Firmware flash on Nano (`board-flash`) | verified | before the move to Linux; stored device layout survived the flash |
+| Firmware flash on Nano (`board-flash`) | verified | before the move to Linux; stored device layout survived the flash. On Linux via the GUI: fresh FTDI Nano clone flashed to 3.1.4 (distro avrdude) |
 | Firmware flash on Uno / Mega | tested | same avrdude path as Nano (`arduino`/`wiring` programmers) |
 | Firmware flash on Micro | not supported | avr109 (Caterina) bootloader needs a 1200-baud touch reset first |
 | `board-read` (`.mfmc`) | verified | Linux, Nano clone (FTDI) `adf`, fw 3.1.4: layout matches `samples/adf.mfmc` (no `PowerSavingTime` in the read) |
@@ -20,7 +20,8 @@ real files or fakes only; **inferred** = written from documentation or guesswork
 | GUI: detect + read board | verified | Linux, `adf` board: found on `/dev/ttyUSB0` at startup, layout and pin map match `samples/adf.mfmc` |
 | GUI: live test | verified | Linux, `adf` board: connects, lists the stored devices, the newly written A3 button shows its events, and the 7-segment toggles light and blank both MAX7219 modules |
 | GUI: write layout | verified | see `board-write` |
-| GUI: flash firmware | tested | fake `Ops` only; same `flash::flash` as the CLI |
+| GUI: flash firmware | verified | Linux, fresh Nano clone: reset firmware installed (board then not recognised as MobiFlight), then MobiFlight 3.1.4 flashed and read back |
+| GUI: choose MobiFlight version | tested | fakes, plus the real GitHub release list format; per-release download not yet tried on hardware |
 | `.mfproj` unedited round-trip | tested | byte-identical for the ToLiss fixture |
 | `.mfproj` edited items | tested | only edited fields change; **not yet opened in Windows MobiFlight** |
 | `.mfproj` for new items (`add-*`) | inferred | field names for LED / LCD / interpolation only checked against fixtures |

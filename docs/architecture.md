@@ -21,7 +21,7 @@ simulator; MobiFlight Connector on Windows does that with the boards and files m
 | `board::defs` | built-in MobiFlight board definitions (`boards/*.json`), USB discovery, avrdude settings |
 | `board::layout` | read/write the board's stored device layout over serial |
 | `board::mfmc` | `.mfmc` XML ⇄ wire format for that layout |
-| `board::flash` | install firmware with `avrdude`, fetch MobiFlight releases |
+| `board::flash` | install firmware with `avrdude`; fetch MobiFlight releases into one cache folder each (`~/.cache/mfx/mobiflight/<version>`, only `firmware/` and `Boards/`); the firmware version comes from the release's own board files |
 | `board::bench` | live test: match input events to project items, drive outputs with test patterns |
 | `board::edit` | layout editing rules: pins per device, conflicts, board limits, EEPROM size, new-device defaults |
 | `config` | `Project` / `Item` model, `load_any`, atomic `.mfproj` save |

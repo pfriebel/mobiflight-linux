@@ -41,7 +41,11 @@ Add yourself to the serial group, then log out and back in:
   saved and opened as `.mfmc` files, the format MobiFlight Connector uses.
 - **Test I/O**: connect to the board, watch button and encoder events, light outputs and
   show `88888888` on 7-segment displays. It uses the layout stored on the board.
-- **Firmware**: download MobiFlight firmware, then flash MobiFlight or the reset firmware.
+- **Firmware**: pick the MobiFlight Connector version your Windows PC runs (typed, or chosen
+  from the downloaded versions or the list on GitHub, betas included), download it, and flash
+  the firmware that version expects, so Connector won't ask to update the board. **Wipe the
+  board** installs MobiFlight's reset firmware. Flashing needs `avrdude`
+  (`sudo apt install avrdude`).
 
 To start it from the desktop menu after `cargo install --path .`:
 `sed "s|^Exec=.*|Exec=$HOME/.cargo/bin/mfx gui|" packaging/mfx.desktop > ~/.local/share/applications/mfx.desktop`
@@ -54,8 +58,8 @@ They are kept when you save a `.mfmc`.
 ### Boards (command line)
 ```
 mfx ports                                        # USB serial ports and detected MobiFlight boards
-mfx fetch-firmware                               # download MobiFlight firmware (needs curl, tar/unzip)
-mfx board-flash --port /dev/ttyUSB0 --type nano [--apply] [--reset] [--hex f] [--version 3.1.4]
+mfx fetch-firmware [--release 11.3.1]            # download a MobiFlight release's firmware (needs curl, unzip)
+mfx board-flash --port /dev/ttyUSB0 --type nano [--release 11.3.1] [--apply] [--reset] [--hex f] [--version 3.1.4]
 mfx board-read  --port /dev/ttyUSB0 -o panel.mfmc       # save the board's device layout
 mfx board-write panel.mfmc --port /dev/ttyUSB0 [--apply] # write a layout (dry run without --apply)
 mfx monitor [my.mfproj] [--port /dev/ttyUSB0]    # print button/encoder events (and which item they hit)

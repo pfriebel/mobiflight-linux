@@ -5,7 +5,7 @@
 use crate::board::defs::{self, PortCandidate};
 use crate::board::device::Kind;
 use crate::board::edit::{self, NewKind, Problem};
-use crate::board::flash::{self, FlashOpts};
+use crate::board::flash::{self, FlashOpts, Release};
 use crate::board::mfmc::BoardConfig;
 use crate::board::{bench, layout, Board, BoardApi, BoardEvent, BoardInfo};
 use crate::config::InputKind;
@@ -22,7 +22,14 @@ pub trait Ops: Send + Sync + 'static {
     fn read(&self, port: &str) -> Result<(BoardInfo, BoardConfig)>;
     fn write(&self, port: &str, cfg: &BoardConfig) -> Result<BoardInfo>;
     fn flash(&self, opts: &FlashOpts) -> Result<Option<BoardInfo>>;
-    fn fetch_firmware(&self) -> Result<PathBuf>;
+    /// Downloads a MobiFlight Connector release's firmware.
+    fn fetch_firmware(&self, release: &str) -> Result<PathBuf>;
+    /// Releases already downloaded, newest first.
+    fn downloaded_releases(&self) -> Vec<String>;
+    /// Firmware version a downloaded release installs on boards of family `key`.
+    fn release_firmware(&self, release: &str, key: &str) -> Option<String>;
+    /// Releases available on GitHub, newest first.
+    fn list_releases(&self) -> Result<Vec<Release>>;
     fn connect(&self, port: &PortCandidate) -> Result<(Arc<dyn BoardApi>, Receiver<BoardEvent>)>;
 }
 
@@ -45,10 +52,19 @@ impl Ops for Hardware {
     fn flash(&self, opts: &FlashOpts) -> Result<Option<BoardInfo>> {
         flash::flash(opts)
     }
-    fn fetch_firmware(&self) -> Result<PathBuf> {
-        let dir = flash::cache_dir();
-        flash::fetch(flash::DEFAULT_RELEASE, &dir)?;
+    fn fetch_firmware(&self, release: &str) -> Result<PathBuf> {
+        let dir = flash::cache_dir().join(release);
+        flash::fetch(release, &dir)?;
         Ok(dir)
+    }
+    fn downloaded_releases(&self) -> Vec<String> {
+        flash::downloaded_releases()
+    }
+    fn release_firmware(&self, release: &str, key: &str) -> Option<String> {
+        flash::release_firmware_version(&flash::release_dir(release), key)
+    }
+    fn list_releases(&self) -> Result<Vec<Release>> {
+        flash::list_releases()
     }
     fn connect(&self, port: &PortCandidate) -> Result<(Arc<dyn BoardApi>, Receiver<BoardEvent>)> {
         let (tx, rx) = channel();
@@ -129,7 +145,11 @@ pub enum Replace {
 pub enum Confirm {
     Discard(Replace),
     Write(String),
-    Flash(String),
+    /// Install firmware on a port; `reset` installs the wipe firmware instead of MobiFlight.
+    Flash {
+        port: String,
+        reset: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,9 +162,8 @@ pub enum Level {
 pub struct FlashForm {
     /// Firmware family: nano, uno or mega.
     pub key: String,
-    /// Empty means the latest version known for the board.
-    pub version: String,
-    pub reset: bool,
+    /// MobiFlight Connector version to take the firmware from; should match the Windows install.
+    pub release: String,
 }
 
 /// Live connection for the I/O test.
@@ -168,7 +187,8 @@ enum Done {
     Read(String, Result<(BoardInfo, BoardConfig)>),
     Written(String, Result<BoardInfo>),
     Flashed(String, bool, Result<Option<BoardInfo>>),
-    Fetched(Result<PathBuf>),
+    Fetched(String, Result<PathBuf>),
+    Releases(Result<Vec<Release>>),
     Connected(String, Result<(Arc<dyn BoardApi>, Receiver<BoardEvent>)>),
 }
 
@@ -190,6 +210,12 @@ pub struct App {
     pub confirm: Option<Confirm>,
     pub live: Option<Live>,
     pub flash: FlashForm,
+    /// Downloaded MobiFlight releases, newest first.
+    pub downloaded: Vec<String>,
+    /// Releases on GitHub, once looked up.
+    pub github: Option<Vec<Release>>,
+    /// Firmware version per (release, board family), read from the downloaded release.
+    firmware_versions: BTreeMap<(String, String), Option<String>>,
     last_scan: Option<Instant>,
 }
 
@@ -214,11 +240,20 @@ impl App {
             live: None,
             flash: FlashForm {
                 key: "nano".into(),
-                version: String::new(),
-                reset: false,
+                release: String::new(),
             },
+            downloaded: vec![],
+            github: None,
+            firmware_versions: BTreeMap::new(),
             last_scan: None,
         };
+        app.downloaded = app.ops.downloaded_releases();
+        // The newest download is most likely the version used on Windows.
+        app.flash.release = app
+            .downloaded
+            .first()
+            .cloned()
+            .unwrap_or_else(|| flash::DEFAULT_RELEASE.to_string());
         app.scan();
         if let Some(p) = app.ports.iter().find(|p| p.board.is_some()).map(|p| p.port.clone()) {
             app.select_port(&p);
@@ -362,7 +397,7 @@ impl App {
         match c {
             Confirm::Discard(what) => self.do_replace(what),
             Confirm::Write(port) => self.do_write(port),
-            Confirm::Flash(port) => self.do_flash(port),
+            Confirm::Flash { port, reset } => self.do_flash(port, reset),
         }
     }
 
@@ -430,13 +465,28 @@ impl App {
                 }
                 None => {
                     let what = if reset { "reset firmware" } else { "firmware" };
-                    self.info(format!("{what} installed on {port}"));
-                    self.port_state.insert(port, PortState::Unknown);
+                    self.info(format!("{what} installed on {port}; the board is now blank"));
+                    self.port_state.insert(
+                        port,
+                        PortState::Failed("reset firmware installed: no MobiFlight firmware".into()),
+                    );
                 }
             },
             Done::Flashed(_, _, Err(e)) => self.error(format!("flash failed: {e:#}")),
-            Done::Fetched(Ok(dir)) => self.info(format!("firmware downloaded to {}", dir.display())),
-            Done::Fetched(Err(e)) => self.error(format!("download failed: {e:#}")),
+            Done::Fetched(release, Ok(_)) => {
+                self.downloaded = self.ops.downloaded_releases();
+                self.firmware_versions.clear();
+                let fw = self
+                    .target_firmware()
+                    .map_or(String::new(), |v| format!(": firmware {v}"));
+                self.info(format!("MobiFlight {release} downloaded{fw}"));
+            }
+            Done::Fetched(release, Err(e)) => self.error(format!("download of MobiFlight {release} failed: {e:#}")),
+            Done::Releases(Ok(list)) => {
+                self.info(format!("found {} MobiFlight releases on GitHub", list.len()));
+                self.github = Some(list);
+            }
+            Done::Releases(Err(e)) => self.error(format!("{e:#}")),
             Done::Connected(port, Ok((board, rx))) => {
                 let i = board.info();
                 self.info(format!("connected to '{}' on {port} for testing", i.name));
@@ -531,42 +581,76 @@ impl App {
 
     // ---- firmware ----
 
-    pub fn flash_opts(&self) -> Option<FlashOpts> {
+    /// Options for installing MobiFlight, or the reset (wipe) firmware when `reset`.
+    pub fn flash_opts(&self, reset: bool) -> Option<FlashOpts> {
         Some(FlashOpts {
             port: self.port.clone()?,
             key: self.flash.key.clone(),
-            version: Some(self.flash.version.trim().to_string()).filter(|v| !v.is_empty()),
-            reset: self.flash.reset,
+            release: Some(self.release().to_string()),
+            reset,
             ..Default::default()
         })
     }
 
     /// avrdude command lines that flashing would run, or why it can't.
-    pub fn flash_plan(&self) -> Result<Vec<String>> {
-        flash::describe(&self.flash_opts().ok_or_else(|| anyhow!("select a board first"))?)
+    pub fn flash_plan(&self, reset: bool) -> Result<Vec<String>> {
+        flash::describe(&self.flash_opts(reset).ok_or_else(|| anyhow!("select a board first"))?)
     }
 
-    pub fn request_flash(&mut self) {
-        match (self.flash_plan(), self.port.clone()) {
-            (Ok(_), Some(p)) => self.confirm = Some(Confirm::Flash(p)),
+    pub fn request_flash(&mut self, reset: bool) {
+        match (self.flash_plan(reset), self.port.clone()) {
+            (Ok(_), Some(port)) => self.confirm = Some(Confirm::Flash { port, reset }),
             (Err(e), _) => self.error(format!("{e:#}")),
             _ => {}
         }
     }
 
-    fn do_flash(&mut self, port: String) {
-        let Some(opts) = self.flash_opts() else { return };
-        let reset = opts.reset;
+    fn do_flash(&mut self, port: String, reset: bool) {
+        let Some(opts) = self.flash_opts(reset) else { return };
         self.run(format!("Flashing {port} (don't unplug it)…"), move |ops| {
             Done::Flashed(port.clone(), reset, ops.flash(&opts))
         });
     }
 
+    /// The selected MobiFlight release, trimmed.
+    pub fn release(&self) -> &str {
+        self.flash.release.trim()
+    }
+
+    pub fn release_downloaded(&self) -> bool {
+        self.downloaded.iter().any(|r| r == self.release())
+    }
+
+    /// Firmware version the selected release installs on the selected board type, once downloaded.
+    pub fn target_firmware(&mut self) -> Option<String> {
+        if !self.release_downloaded() {
+            return None;
+        }
+        let k = (self.release().to_string(), self.flash.key.clone());
+        if let Some(v) = self.firmware_versions.get(&k) {
+            return v.clone();
+        }
+        let v = self.ops.release_firmware(&k.0, &k.1);
+        self.firmware_versions.insert(k, v.clone());
+        v
+    }
+
     pub fn fetch_firmware(&mut self) {
-        self.run(
-            format!("Downloading MobiFlight {} firmware…", flash::DEFAULT_RELEASE),
-            |ops| Done::Fetched(ops.fetch_firmware()),
-        );
+        let release = self.release().to_string();
+        if release.is_empty() {
+            self.error("enter the MobiFlight version first");
+            return;
+        }
+        self.run(format!("Downloading MobiFlight {release}…"), move |ops| {
+            let r = ops.fetch_firmware(&release);
+            Done::Fetched(release.clone(), r)
+        });
+    }
+
+    pub fn load_releases(&mut self) {
+        self.run("Looking up MobiFlight releases…".into(), |ops| {
+            Done::Releases(ops.list_releases())
+        });
     }
 
     // ---- live test ----
@@ -719,6 +803,7 @@ mod tests {
         stored: Mutex<Option<BoardConfig>>,
         sent: Arc<Mutex<Vec<String>>>,
         events: Mutex<Option<Sender<BoardEvent>>>,
+        downloaded: Mutex<Vec<String>>,
     }
 
     impl Ops for Fake {
@@ -741,11 +826,28 @@ mod tests {
                 ..info()
             })
         }
-        fn flash(&self, _: &FlashOpts) -> Result<Option<BoardInfo>> {
-            Ok(Some(info()))
+        fn flash(&self, o: &FlashOpts) -> Result<Option<BoardInfo>> {
+            // Like flash::flash: the reset firmware has nothing to read back.
+            Ok((!o.reset).then(info))
         }
-        fn fetch_firmware(&self) -> Result<PathBuf> {
+        fn fetch_firmware(&self, release: &str) -> Result<PathBuf> {
+            self.downloaded.lock().unwrap().push(release.to_string());
             Ok(PathBuf::from("/tmp"))
+        }
+        fn downloaded_releases(&self) -> Vec<String> {
+            let mut v = self.downloaded.lock().unwrap().clone();
+            flash::sort_releases(&mut v);
+            v
+        }
+        fn release_firmware(&self, release: &str, _: &str) -> Option<String> {
+            Some(if release == "11.3.1" { "3.1.4" } else { "3.2.0" }.into())
+        }
+        fn list_releases(&self) -> Result<Vec<Release>> {
+            Ok(vec![Release {
+                version: "11.4.0".into(),
+                prerelease: false,
+                date: "2026-12-01".into(),
+            }])
         }
         fn connect(&self, _: &PortCandidate) -> Result<(Arc<dyn BoardApi>, Receiver<BoardEvent>)> {
             let (tx, rx) = channel();
@@ -885,6 +987,50 @@ mod tests {
         tx.send(BoardEvent::Disconnected { board: 0 }).unwrap();
         app.tick();
         assert!(app.live.is_none());
+    }
+
+    #[test]
+    fn wiping_marks_the_board_blank_and_flashing_reads_it_back() {
+        let (mut app, _) = app();
+        app.do_flash("/dev/ttyUSB0".into(), true);
+        app.wait();
+        assert!(matches!(app.port_state.get("/dev/ttyUSB0"), Some(PortState::Failed(_))));
+        assert!(app.selected_info().is_none());
+        assert!(app.log.last().unwrap().1.contains("reset firmware installed"));
+
+        app.do_flash("/dev/ttyUSB0".into(), false);
+        app.wait(); // flash
+        app.wait(); // automatic read-back
+        assert_eq!(app.selected_info().unwrap().kind, "MobiFlight Nano");
+    }
+
+    #[test]
+    fn firmware_follows_the_selected_mobiflight_release() {
+        let fake = Arc::new(Fake::default());
+        fake.downloaded.lock().unwrap().push("11.3.1".into());
+        let mut app = App::new(fake.clone(), Arc::new(|| {}));
+        app.wait();
+        assert_eq!(app.release(), "11.3.1");
+        assert_eq!(app.target_firmware().as_deref(), Some("3.1.4"));
+        assert_eq!(app.flash_opts(false).unwrap().release.as_deref(), Some("11.3.1"));
+
+        app.load_releases();
+        app.wait();
+        assert_eq!(app.github.as_ref().unwrap()[0].version, "11.4.0");
+
+        app.flash.release = " 11.4.0 ".into();
+        assert!(!app.release_downloaded());
+        assert_eq!(app.target_firmware(), None);
+        app.fetch_firmware();
+        app.wait();
+        assert_eq!(app.downloaded, ["11.4.0", "11.3.1"]);
+        assert_eq!(app.target_firmware().as_deref(), Some("3.2.0"));
+        assert!(app
+            .log
+            .last()
+            .unwrap()
+            .1
+            .contains("MobiFlight 11.4.0 downloaded: firmware 3.2.0"));
     }
 
     #[test]

@@ -43,7 +43,9 @@ enum Action {
     SelectPort(String),
     Replace(Replace),
     OpenDialog,
-    SaveDialog { ask: bool },
+    SaveDialog {
+        ask: bool,
+    },
     Add(NewKind),
     Remove(usize),
     Move(usize, isize),
@@ -53,8 +55,10 @@ enum Action {
     Disconnect,
     Toggle(Kind, String),
     Brightness(String, i32),
-    Flash,
+    /// Install firmware; `true` installs the reset (wipe) firmware.
+    Flash(bool),
     Fetch,
+    LoadReleases,
     Answer(bool),
     ClearEvents,
 }
@@ -130,8 +134,9 @@ fn apply(app: &mut App, a: Action) {
         Action::Disconnect => app.disconnect_live(),
         Action::Toggle(k, n) => app.toggle_lit(k, &n),
         Action::Brightness(n, v) => app.set_brightness(&n, v),
-        Action::Flash => app.request_flash(),
+        Action::Flash(reset) => app.request_flash(reset),
         Action::Fetch => app.fetch_firmware(),
+        Action::LoadReleases => app.load_releases(),
         Action::Answer(y) => app.answer(y),
         Action::ClearEvents => {
             if let Some(l) = &mut app.live {
@@ -664,10 +669,59 @@ fn firmware_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
         None => ui.label(format!("{port}: no MobiFlight firmware detected")),
     };
     ui.add_space(8.0);
+    let target = app.target_firmware();
+    let downloaded = app.release_downloaded();
     egui::Grid::new("flash")
         .num_columns(2)
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
+            ui.label("MobiFlight version");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.flash.release)
+                        .desired_width(110.0)
+                        .hint_text("e.g. 11.3.1"),
+                );
+                ui.menu_button("Choose…", |ui| {
+                    if !app.downloaded.is_empty() {
+                        ui.label(RichText::new("Downloaded").weak());
+                        for r in app.downloaded.clone() {
+                            if ui.button(&r).clicked() {
+                                app.flash.release = r;
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                    }
+                    match &app.github {
+                        Some(list) => {
+                            ui.label(RichText::new("On GitHub").weak());
+                            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                                for r in list.clone() {
+                                    let kind = if r.prerelease { "beta" } else { "release" };
+                                    if ui.button(format!("{}   {kind}, {}", r.version, r.date)).clicked() {
+                                        app.flash.release = r.version;
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                        None => {
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Look up versions on GitHub"))
+                                .clicked()
+                            {
+                                actions.push(Action::LoadReleases);
+                            }
+                        }
+                    }
+                });
+            });
+            ui.end_row();
+            ui.label("");
+            ui.label(RichText::new("Use the same version as MobiFlight Connector on your Windows PC.").weak());
+            ui.end_row();
+
             ui.label("Board type");
             let friendly = crate::board::defs::by_key(&app.flash.key)
                 .map_or_else(|| app.flash.key.clone(), |b| b.info.friendly_name);
@@ -679,17 +733,25 @@ fn firmware_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
                     }
                 });
             ui.end_row();
-            ui.label("Firmware version");
-            let latest = crate::board::defs::by_key(&app.flash.key)
-                .map(|b| b.info.latest_firmware_version)
-                .unwrap_or_default();
-            ui.add(egui::TextEdit::singleline(&mut app.flash.version).hint_text(format!("latest ({latest})")));
-            ui.end_row();
-            ui.label("");
-            ui.checkbox(
-                &mut app.flash.reset,
-                "Install the reset firmware (wipes the board) instead",
-            );
+
+            ui.label("Firmware");
+            match (&target, downloaded) {
+                (Some(v), _) => {
+                    let current = app.selected_info().map(|i| i.version.clone());
+                    let note = match current {
+                        Some(c) if c == *v => " (the board already has it)".to_string(),
+                        Some(c) => format!(" (the board has {c})"),
+                        None => String::new(),
+                    };
+                    ui.label(format!("{v}{note}"));
+                }
+                (None, true) => {
+                    ui.label("unknown for this board type in this release");
+                }
+                (None, false) => {
+                    ui.label(RichText::new("download this MobiFlight version first").weak());
+                }
+            }
             ui.end_row();
         });
     ui.label(
@@ -699,25 +761,21 @@ fn firmware_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
         .weak(),
     );
     ui.add_space(8.0);
-    let plan = app.flash_plan();
+    let plan = app.flash_plan(false);
     ui.horizontal(|ui| {
-        let label = if app.flash.reset {
-            "Install reset firmware"
-        } else {
-            "Flash MobiFlight firmware"
-        };
         if ui
-            .add_enabled(plan.is_ok() && !busy, egui::Button::new(label))
+            .add_enabled(plan.is_ok() && !busy, egui::Button::new("Flash MobiFlight firmware"))
             .clicked()
         {
-            actions.push(Action::Flash);
+            actions.push(Action::Flash(false));
         }
+        let label = format!("Download MobiFlight {}", app.release());
         if ui
-            .add_enabled(!busy, egui::Button::new("Download firmware"))
-            .on_hover_text(format!(
-                "fetch MobiFlight {} firmware and avrdude (needs curl, tar/unzip)",
-                crate::board::flash::DEFAULT_RELEASE
-            ))
+            .add_enabled(
+                !busy && !downloaded && !app.release().is_empty(),
+                egui::Button::new(label),
+            )
+            .on_hover_text("fetches the release from github.com/MobiFlight and keeps only its firmware")
             .clicked()
         {
             actions.push(Action::Fetch);
@@ -734,16 +792,35 @@ fn firmware_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
         Err(e) => {
             let msg = format!("{e:#}");
             let msg = if msg.starts_with("no firmware found") {
-                "No firmware downloaded yet: click “Download firmware” first.".to_string()
+                format!(
+                    "MobiFlight {} isn't downloaded yet: click “Download” first.",
+                    app.release()
+                )
             } else {
                 msg
             };
             ui.colored_label(ui.visuals().warn_fg_color, msg);
         }
     }
+
+    ui.add_space(16.0);
+    ui.collapsing("Wipe the board", |ui| {
+        ui.label(
+            "Installs MobiFlight's reset firmware: a blank program that erases the stored layout. \
+             The board can't be used with MobiFlight until you flash MobiFlight firmware again.",
+        );
+        let can = app.flash_plan(true).is_ok() && !busy;
+        if ui
+            .add_enabled(can, egui::Button::new("Install reset firmware…"))
+            .clicked()
+        {
+            actions.push(Action::Flash(true));
+        }
+    });
 }
 
-fn confirm_dialog(ctx: &egui::Context, app: &App, actions: &mut Vec<Action>) {
+fn confirm_dialog(ctx: &egui::Context, app: &mut App, actions: &mut Vec<Action>) {
+    let firmware = app.target_firmware();
     let Some(c) = &app.confirm else { return };
     let (title, body, yes) = match c {
         Confirm::Discard(_) => (
@@ -763,19 +840,31 @@ fn confirm_dialog(ctx: &egui::Context, app: &App, actions: &mut Vec<Action>) {
                 "Write",
             )
         }
-        Confirm::Flash(port) => (
-            "Flash firmware?",
-            format!(
-                "Install {} on {port} as a {}? Don't unplug the board while it runs.",
-                if app.flash.reset {
-                    "the reset firmware"
-                } else {
-                    "MobiFlight firmware"
-                },
-                app.flash.key
-            ),
-            "Flash",
-        ),
+        Confirm::Flash { port, reset } => {
+            let board = crate::board::defs::by_key(&app.flash.key)
+                .map_or_else(|| app.flash.key.clone(), |b| b.info.friendly_name);
+            if *reset {
+                (
+                    "Wipe the board?",
+                    format!(
+                        "Install the reset firmware on {port} ({board})? This erases the board's layout \
+                         and removes MobiFlight. Don't unplug the board while it runs."
+                    ),
+                    "Wipe",
+                )
+            } else {
+                (
+                    "Flash firmware?",
+                    format!(
+                        "Install MobiFlight firmware{} (from MobiFlight {}) on {port} as an {board}? \
+                         Don't unplug the board while it runs.",
+                        firmware.map(|v| format!(" {v}")).unwrap_or_default(),
+                        app.release()
+                    ),
+                    "Flash",
+                )
+            }
+        }
     };
     egui::Modal::new(egui::Id::unique("mfx-confirm")).show(ctx, |ui| {
         ui.set_max_width(420.0);
