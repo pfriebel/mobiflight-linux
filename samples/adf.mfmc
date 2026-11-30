@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <ModuleType>MobiFlight Nano</ModuleType>
+  <ModuleName>adf</ModuleName>
+  <PowerSavingTime>600</PowerSavingTime>
+  <LedModule Name="LedModule" ModelType="0" DinPin="2" ClsPin="3" ClkPin="4" Brightness="1" NumModules="1" />
+  <Encoder Name="Encoder" PinLeft="6" PinRight="5" EncoderType="0" />
+  <Encoder Name="Encoder 1" PinLeft="8" PinRight="7" EncoderType="0" />
+  <Button Name="xrf" Pin="9" />
+  <LedModule Name="VOR2" ModelType="0" DinPin="10" ClsPin="11" ClkPin="12" Brightness="1" NumModules="1" />
+  <Encoder Name="encVOR2" PinLeft="15" PinRight="16" EncoderType="0" />
+</Config>

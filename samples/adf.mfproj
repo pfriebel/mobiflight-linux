@@ -1,0 +1,254 @@
+{
+  "Name": "adf",
+  "ConfigFiles": [
+    {
+      "Label": "adf",
+      "ReferenceOnly": false,
+      "EmbedContent": true,
+      "ConfigItems": [
+        {
+          "Source": {
+            "XplaneDataRef": {
+              "Path": "sim/cockpit/radios/adf1_freq_hz"
+            },
+            "Type": "XplaneSource"
+          },
+          "TestValue": {
+            "type": 1,
+            "Float64": 234.0
+          },
+          "Device": {
+            "Name": "LedModule",
+            "DisplayLedAddress": "LedModule",
+            "DisplayLedConnector": 1,
+            "DisplayLedModuleSize": 8,
+            "DisplayLedPadding": false,
+            "DisplayLedPaddingChar": "0",
+            "DisplayLedDigits": [
+              "5",
+              "6",
+              "7"
+            ],
+            "DisplayLedDecimalPoints": [],
+            "DisplayLedReverseDigits": false,
+            "DisplayLedBrightnessReference": "",
+            "Type": "LedModule"
+          },
+          "DeviceType": "Display Module",
+          "DeviceName": "LedModule",
+          "GUID": "d8e32345-8217-4bcc-9ffa-86a72ca725f6",
+          "Active": true,
+          "Name": "adfLED",
+          "Type": "OutputConfigItem",
+          "Controller": {
+            "Name": "adf",
+            "Serial": "SN-81G-12B"
+          }
+        },
+        {
+          "Source": {
+            "XplaneDataRef": {
+              "Path": "sim/cockpit/radios/adf1_stdby_freq_hz"
+            },
+            "Type": "XplaneSource"
+          },
+          "TestValue": {
+            "type": 1,
+            "Float64": 123.0
+          },
+          "Device": {
+            "Name": "LedModule",
+            "DisplayLedAddress": "LedModule",
+            "DisplayLedConnector": 1,
+            "DisplayLedModuleSize": 8,
+            "DisplayLedPadding": false,
+            "DisplayLedPaddingChar": "0",
+            "DisplayLedDigits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "DisplayLedDecimalPoints": [],
+            "DisplayLedReverseDigits": false,
+            "DisplayLedBrightnessReference": "",
+            "Type": "LedModule"
+          },
+          "DeviceType": "Display Module",
+          "DeviceName": "LedModule",
+          "GUID": "96696fcb-a504-46e1-8438-a19072a29ffa",
+          "Active": true,
+          "Name": "adfLEDstby",
+          "Type": "OutputConfigItem",
+          "Controller": {
+            "Name": "adf",
+            "Serial": "SN-81G-12B"
+          }
+        },
+        {
+          "encoder": {
+            "onLeft": {
+              "InputType": "Command",
+              "Path": "sim/radios/stby_adf1_hundreds_thous_down",
+              "Expression": "",
+              "Type": "XplaneInputAction"
+            },
+            "onRight": {
+              "InputType": "Command",
+              "Path": "sim/radios/stby_adf1_hundreds_thous_up",
+              "Expression": "",
+              "Type": "XplaneInputAction"
+            }
+          },
+          "Device": {
+            "Type": "Encoder",
+            "Name": "Encoder"
+          },
+          "GUID": "7e06ac31-01b9-4eaa-bf54-3ed1bf46f3dd",
+          "Active": true,
+          "Name": "adfEncTens",
+          "Type": "InputConfigItem",
+          "Controller": {
+            "Name": "adf",
+            "Serial": "SN-81G-12B"
+          }
+        },
+        {
+          "encoder": {
+            "onLeft": {
+              "InputType": "Command",
+              "Path": "sim/radios/stby_adf1_ones_tens_down",
+              "Expression": "",
+              "Type": "XplaneInputAction"
+            },
+            "onRight": {
+              "InputType": "Command",
+              "Path": "sim/radios/stby_adf1_ones_tens_up",
+              "Expression": "",
+              "Type": "XplaneInputAction"
+            }
+          },
+          "Device": {
+            "Type": "Encoder",
+            "Name": "Encoder 1"
+          },
+          "GUID": "33bcf82f-eda5-4b75-aa7e-3515f025142a",
+          "Active": true,
+          "Name": "adfEncHundreds",
+          "Type": "InputConfigItem",
+          "Controller": {
+            "Name": "adf",
+            "Serial": "SN-81G-12B"
+          }
+        },
+        {
+          "button": {
+            "onPress": {
+              "InputType": "Command",
+              "Path": "sim/radios/adf1_standy_flip",
+              "Expression": "$",
+              "Type": "XplaneInputAction"
+            },
+            "LongReleaseDelay": 350,
+            "HoldDelay": 350,
+            "RepeatDelay": 0
+          },
+          "Device": {
+            "Type": "Button",
+            "Name": "xrf"
+          },
+          "GUID": "df3fde70-aec8-4b69-8980-38dcf2d40c5e",
+          "Active": true,
+          "Name": "swap",
+          "Type": "InputConfigItem",
+          "Controller": {
+            "Name": "adf",
+            "Serial": "SN-81G-12B"
+          }
+        },
+        {
+          "Source": {
+            "XplaneDataRef": {
+              "Path": ""
+            },
+            "Type": "XplaneSource"
+          },
+          "TestValue": {
+            "type": 1,
+            "Float64": 66.5
+          },
+          "Device": {
+            "Name": "VOR2",
+            "DisplayLedAddress": "VOR2",
+            "DisplayLedConnector": 1,
+            "DisplayLedModuleSize": 3,
+            "DisplayLedPadding": false,
+            "DisplayLedPaddingChar": "0",
+            "DisplayLedDigits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "DisplayLedDecimalPoints": [],
+            "DisplayLedReverseDigits": false,
+            "DisplayLedBrightnessReference": "",
+            "Type": "LedModule"
+          },
+          "DeviceType": "Display Module",
+          "DeviceName": "VOR2",
+          "GUID": "4bd97f8f-547a-4a4f-8ad3-aa0afa5d04d2",
+          "Active": true,
+          "Name": "vor2LED",
+          "Type": "OutputConfigItem",
+          "Controller": {
+            "Name": "adf",
+            "Serial": "SN-81G-12B"
+          },
+          "Modifiers": {
+            "Items": [
+              {
+                "Type": "Transformation",
+                "Expression": "Round($,0)",
+                "Active": true
+              }
+            ]
+          }
+        },
+        {
+          "encoder": {
+            "onLeft": {
+              "InputType": "DataRef",
+              "Path": "sim/radios/copilot_obs_HSI_down",
+              "Expression": "$",
+              "Type": "XplaneInputAction"
+            },
+            "onRight": {
+              "InputType": "DataRef",
+              "Path": "sim/radios/copilot_obs_HSI_up",
+              "Expression": "$",
+              "Type": "XplaneInputAction"
+            }
+          },
+          "Device": {
+            "Type": "Encoder",
+            "Name": "encVOR2"
+          },
+          "GUID": "c935de32-109a-4561-a896-dfb8ecd34dd7",
+          "Active": true,
+          "Name": "vor2Enc",
+          "Type": "InputConfigItem",
+          "Controller": {
+            "Name": "adf",
+            "Serial": "SN-81G-12B"
+          }
+        }
+      ]
+    }
+  ],
+  "Sim": "xplane",
+  "Aircraft": [],
+  "Features": {
+    "FSUIPC": false,
+    "ProSim": false
+  },
+  "_version": "0.10"
+}

@@ -1,0 +1,17 @@
+[package]
+name = "mfx"
+version = "0.1.0"
+edition = "2021"
+description = "Linux-native, X-Plane-only replacement for MobiFlight Connector"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+ratatui = "0.29"
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = { version = "4", default-features = false }
+uuid = { version = "1", features = ["v4"] }
