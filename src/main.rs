@@ -1,35 +1,21 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use mfx::app::{App, Options};
 use mfx::board::defs;
 use mfx::config::{self, author};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 #[derive(Parser)]
 #[command(
     name = "mfx",
-    about = "Linux X-Plane connector for MobiFlight boards (opens the UI when run without a subcommand)",
+    about = "Configure MobiFlight boards and X-Plane projects on Linux (opens the editor when run without a subcommand)",
     version,
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<Cmd>,
-    #[command(flatten)]
-    args: RunArgs,
-}
-
-#[derive(Parser)]
-struct RunArgs {
-    /// Project file (.mfproj, .mcc, or native .json); optional, starts empty if omitted
+    /// Project file to open in the editor (.mfproj, .mcc, or native .json)
     project: Option<PathBuf>,
-    /// X-Plane host (UDP port 49000 unless given as host:port)
-    #[arg(long, default_value = "127.0.0.1")]
-    host: String,
-    /// Serial port(s) to use instead of auto-detection (repeatable)
-    #[arg(long = "port")]
-    ports: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -153,10 +139,11 @@ enum Cmd {
         #[arg(long)]
         apply: bool,
     },
-    /// Run headless (logs to stdout)
-    Run(RunArgs),
-    /// Run with the interactive terminal UI
-    Tui(RunArgs),
+    /// Open the interactive editor
+    Tui {
+        /// Project file (.mfproj, .mcc, or native .json); starts empty if omitted
+        project: Option<PathBuf>,
+    },
 }
 
 fn summarize(imp: &config::Import) {
@@ -185,30 +172,9 @@ fn load_or_new(file: &Path) -> Result<config::Project> {
     Ok(config::Project { name, items: vec![] })
 }
 
-fn start(args: &RunArgs) -> Result<App> {
-    let project = match &args.project {
-        Some(p) => {
-            let imp = config::load_any(p)?;
-            summarize(&imp);
-            imp.project
-        }
-        None => config::Project {
-            name: "(no project loaded)".into(),
-            items: vec![],
-        },
-    };
-    App::start(
-        project,
-        &Options {
-            host: args.host.clone(),
-            ports: args.ports.clone(),
-        },
-    )
-}
-
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.command.unwrap_or(Cmd::Tui(cli.args)) {
+    match cli.command.unwrap_or(Cmd::Tui { project: cli.project }) {
         Cmd::Ports => {
             for p in defs::discover() {
                 let board = p
@@ -359,34 +325,16 @@ fn main() -> Result<()> {
                 println!("reset firmware installed on {port}");
             }
         }
-        Cmd::Run(args) => {
-            let mut app = start(&args)?;
-            for n in &app.startup_notes {
-                println!("{n}");
-            }
-            let mut printed = 0;
-            loop {
-                app.pump(Duration::from_millis(200));
-                while printed < app.engine.log.len() {
-                    println!("{}", app.engine.log[printed]);
-                    printed += 1;
-                }
-                if app.engine.log.len() >= 300 {
-                    printed = app.engine.log.len();
-                }
-            }
-        }
-        Cmd::Tui(args) => {
-            let save = match &args.project {
+        Cmd::Tui { project } => {
+            let (project, save_to) = match &project {
                 Some(p) => {
-                    if !p.exists() {
-                        bail!("{} not found", p.display());
-                    }
-                    Path::new(p).with_extension("mfx.json")
+                    let imp = config::load_any(p)?;
+                    summarize(&imp);
+                    (imp.project, p.with_extension("mfx.json"))
                 }
-                None => PathBuf::from("mfx-project.json"),
+                None => (config::Project::default(), PathBuf::from("mfx-project.json")),
             };
-            mfx::ui::tui::run(start(&args)?, &save)?;
+            mfx::ui::tui::run(mfx::ui::tui::Editor::new(project, save_to))?;
         }
     }
     Ok(())

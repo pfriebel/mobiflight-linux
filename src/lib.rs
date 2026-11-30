@@ -1,15 +1,10 @@
-//! mfx: Linux-native, X-Plane-only replacement for MobiFlight Connector.
+//! mfx: configure MobiFlight boards and X-Plane projects on Linux, producing files that
+//! MobiFlight Connector on Windows can use. There is no live simulator connection.
 //!
 //! - [`board`]: everything that talks to a MobiFlight Arduino over serial
 //! - [`config`]: the project model, `.mcc`/`.mfproj` import/export, authoring
-//! - [`sim`]: simulator interfaces (X-Plane UDP)
-//! - [`engine`]: maps board events to sim actions and sim values to board outputs
-//! - [`app`]: wires boards and the sim into the engine
-//! - [`ui`]: terminal UI
+//! - [`ui`]: terminal editor
 
-pub mod app;
 pub mod board;
 pub mod config;
-pub mod engine;
-pub mod sim;
 pub mod ui;
