@@ -1,58 +1,58 @@
 # Architecture
 
-```
- MobiFlight board(s)                                        X-Plane
-  (Arduino, serial)                                       (UDP :49000)
-        |                                                      |
-  board::Board  --BoardEvent-->  app::App  <--SimEvent--  sim::xplane::XPlane
-   (BoardApi)                   event loop                  (SimApi)
-        ^                           |                          ^
-        |                           v                          |
-        +---- set outputs ---  engine::Engine  --- DREF / CMND -+
-                                    ^
-                                    |
-                           config::Project  <-- .mcc / .mfproj / native JSON
-```
+mfx prepares MobiFlight hardware and project files on Linux. It doesn't connect to a
+simulator; MobiFlight Connector on Windows does that with the boards and files made here.
 
-## Runtime flow
-1. `App::start` connects to X-Plane and to each board (auto-detected through
-   `board::defs::discover` by USB id, or forced with `--port`). Each board and the sim
-   run on their own threads and send events into one channel.
-2. `Engine::new` binds each project item to a board by matching the item's controller
-   serial against the board's `BoardInfo`, and subscribes (RREF) to the datarefs that
-   outputs need at `OUTPUT_HZ`.
-3. `App::pump` drains the channel:
-   - `SimEvent::Value` → `Engine::on_sim_value` → recompute affected outputs (modifiers,
-     preconditions, config refs via `config::expr`) → send to the board only if the
-     rendered value changed.
-   - `BoardEvent` (button/encoder/…) → `Engine::on_board_event` → matching input actions
-     → `SimApi::write_dataref` / `SimApi::command`.
-   - `SimEvent::Connected` → `Engine::refresh` re-sends everything; on silence the
-     X-Plane client re-subscribes.
-4. The TUI (`ui::tui`) or headless `mfx run` calls `pump` in a loop.
+```
+             serial (CmdMessenger)                         files
+ Arduino  ◄───────────────────────►  board::*      config::*  ◄──►  .mfproj / .mcc
+ (MobiFlight firmware)               │  flash, layout (.mfmc)     │
+                                     │  bench (live I/O test) ◄───┤ (items name the events,
+                                     ▼                            │  outputs get test patterns)
+                                  ui::tui  /  main.rs (CLI) ◄─────┘
+```
 
 ## Modules
 | Module | Role |
 |---|---|
-| `board` | `Board` serial session, handshake, `BoardApi` trait |
+| `board` | `Board` serial session, handshake, `BoardApi` trait (outputs), `BoardEvent` (inputs) |
 | `board::protocol` | CmdMessenger codec (`id,arg,arg;`) and command ids |
 | `board::device` | parse the device list from the firmware's GetConfig reply |
-| `board::defs` | built-in MobiFlight board definitions (`boards/*.json`), USB matching, avrdude settings |
+| `board::defs` | built-in MobiFlight board definitions (`boards/*.json`), USB discovery, avrdude settings |
 | `board::layout` | read/write the board's stored device layout over serial |
 | `board::mfmc` | `.mfmc` XML ⇄ wire format for that layout |
 | `board::flash` | install firmware with `avrdude`, fetch MobiFlight releases |
-| `config` | `Project` / `Item` model, native JSON load/save, `load_any` |
-| `config::mcc` | `.mcc` (XML) importer |
-| `config::mfproj` | `.mfproj` (JSON) importer and exporter |
-| `config::expr` | expression evaluator for transforms/comparisons |
+| `board::bench` | live test: match input events to project items, drive outputs with test patterns |
+| `config` | `Project` / `Item` model, `load_any`, atomic `.mfproj` save |
+| `config::mfproj` | `.mfproj` (JSON) import and lossless export |
+| `config::mcc` | legacy `.mcc` (XML) import |
+| `config::expr` | MobiFlight-compatible expression evaluator (transforms, comparisons) |
 | `config::author` | build items from CLI arguments (`add-output`, `add-input`) |
-| `sim::xplane` | X-Plane UDP packets and client |
-| `engine` | binding and value/event mapping |
-| `app` | wiring and the event loop |
-| `ui::tui` | terminal UI |
+| `ui::tui` | terminal editor (`Editor` holds the state; `run` draws it and handles keys) |
+
+## Lossless `.mfproj` round-trip
+`.mfproj` is the working format, and files have to come back to MobiFlight Connector
+without losing anything mfx doesn't model.
+
+- On import every item keeps an `Origin`. That holds `raw`, the item's original JSON, and
+  `baseline`, the JSON mfx would generate for the item as it was imported.
+- On export mfx generates JSON for the item's current state and three-way merges it
+  (`mfproj::merge`). Where generated equals baseline, `raw` is kept. Otherwise only the
+  differing keys are replaced, recursively. Keys mfx doesn't know about stay untouched.
+  If an object's `Type` changes (for example the output device changes from a pin to a
+  7-segment display), that object is replaced as a whole.
+- Items mfx can't model become `ItemKind::Unsupported`. Only `Name` and `Active` can change.
+- The document outside the items (`Sim`, `Aircraft`, `Features`, `ConfigFiles` labels and
+  so on) is kept from `Project::source`. Items stay in their original `ConfigFiles` entry
+  (`Item::file`).
+- `serde_json`'s `preserve_order` keeps key order, so an unedited file is written back
+  byte-identical (tested against `tests/fixtures/toliss_mini_ovh.mfproj`).
+
+`.mcc` has no such origin. Converting one produces a fresh `.mfproj`, and its unsupported
+items are dropped with a warning.
 
 ## Testing
-Unit tests sit in each module. The engine is tested against fake `BoardApi`/`SimApi`
-implementations; importers are tested against real files in `tests/fixtures/`.
-Nothing exercises real serial ports or a running X-Plane automatically. See
-`hardware-status.md` for what has been tried by hand.
+Unit tests sit in each module. Board code is tested with in-memory serial streams, bench
+logic with a fake `BoardApi`, and importers and exporters against the real MobiFlight files
+in `tests/fixtures/` and `samples/`. Nothing exercises real serial ports automatically;
+see `hardware-status.md` for what has been tried by hand.

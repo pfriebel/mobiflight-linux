@@ -1,9 +1,13 @@
 # mfx
 
-Linux-native, X-Plane-only replacement for MobiFlight Connector. Single Rust crate:
-library (`src/lib.rs`) plus a thin clap CLI (`src/main.rs`). User docs are in `README.md`;
-design notes in `docs/architecture.md`; what has/hasn't been checked on real hardware in
-`docs/hardware-status.md` (keep it current when something gets verified).
+Linux tool for preparing MobiFlight setups: flash and configure the Arduino boards,
+bench-test their I/O, and edit X-Plane `.mfproj` projects. The boards and files are then
+used by the real MobiFlight Connector on a Windows machine running X-Plane.
+**There is no simulator connection, and none should be added.**
+
+Single Rust crate: library (`src/lib.rs`) plus a clap CLI (`src/main.rs`). User docs are
+in `README.md`, design notes in `docs/architecture.md`, and what has or hasn't been
+checked on real hardware in `docs/hardware-status.md` (keep that current).
 
 ## Commands
 Cargo comes from rustup; if `cargo` is not on PATH, run `source ~/.cargo/env` first.
@@ -12,26 +16,26 @@ cargo build
 cargo test                      # unit tests live next to the code; fixtures in tests/fixtures/
 cargo clippy --all-targets
 cargo fmt
-cargo run -- validate tests/fixtures/zibo_mcp_xp11.mcc
+cargo run -- validate tests/fixtures/toliss_mini_ovh.mfproj
 ```
 Runtime needs `libudev` (serialport) and, for `board-flash`, `avrdude`.
 
 ## Layout
-- `src/board/` — serial side: `protocol` (CmdMessenger codec), `device` (GetConfig parsing),
-  `defs` (embedded `boards/*.board.json`, USB matching), `layout` (read/write the board's
-  stored config), `mfmc` (`.mfmc` file format), `flash` (avrdude firmware install).
-  `mod.rs` holds the live `Board` session and the `BoardApi` trait.
-- `src/config/` — `Project` model, `mcc` / `mfproj` importers (+ `.mfproj` export),
-  `expr` (MobiFlight-compatible transform expressions), `author` (CLI item builders).
-- `src/sim/xplane.rs` — UDP RREF/DREF/CMND; `SimApi` trait.
-- `src/engine.rs` — maps board events to sim actions and sim values to outputs.
-- `src/app.rs` — wiring/event loop; `src/ui/tui.rs` — ratatui front end.
+- `src/board/`: serial side. `protocol` (CmdMessenger codec), `device` (GetConfig parsing),
+  `defs` (embedded `boards/*.board.json`, USB discovery), `layout` (read/write the board's
+  stored config), `mfmc` (`.mfmc` file format), `flash` (avrdude firmware install),
+  `bench` (live I/O test). `mod.rs` holds the `Board` session and the `BoardApi` trait.
+- `src/config/`: `Project` model; `mfproj` (lossless import/export), `mcc` (legacy
+  import), `expr` (MobiFlight expressions), `author` (CLI item builders).
+- `src/ui/tui.rs`: terminal editor.
 
-## Conventions
-- Engine depends only on the `BoardApi` / `SimApi` traits so it can be tested with fakes;
-  keep hardware and network code behind them.
-- Unsupported MobiFlight content is skipped with a warning on import, never a hard error
-  for the whole file.
+## Rules
+- `.mfproj` round-trips must stay lossless: never drop or rewrite fields mfx doesn't
+  model. New item fields go through `item_json` and are merged via `Origin`; extend the
+  round-trip tests in `config/mod.rs` when touching import/export.
+- Unsupported MobiFlight content becomes `ItemKind::Unsupported`, never an error for the
+  whole file.
+- Bench and editor logic must work through `BoardApi` so they can be tested with fakes.
 - `samples/` and `tests/fixtures/` are real MobiFlight files kept byte-for-byte
   (`-text` in `.gitattributes`); don't reformat them.
 - Keep `cargo fmt --check` (max_width 120, see `rustfmt.toml`) and

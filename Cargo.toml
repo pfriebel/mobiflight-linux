@@ -2,7 +2,7 @@
 name = "mfx"
 version = "0.1.0"
 edition = "2021"
-description = "Linux-native, X-Plane-only replacement for MobiFlight Connector"
+description = "Configure MobiFlight boards and X-Plane .mfproj projects on Linux for use with MobiFlight Connector on Windows"
 license = "MIT"
 
 [dependencies]

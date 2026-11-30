@@ -1,68 +1,89 @@
-# mfx – Linux X-Plane connector for MobiFlight boards
+# mfx – configure MobiFlight boards on Linux
 
-A simplified, Linux-native, X-Plane-only replacement for MobiFlight Connector.
-It talks to MobiFlight-firmware Arduino boards (Mega/Micro/Nano) over serial and to
-X-Plane over UDP (port 49000).
+mfx is the Linux half of a MobiFlight setup for X-Plane. On the Linux machine you set up
+the Arduino boards and build the MobiFlight project; the boards and the `.mfproj` file then
+go to the Windows machine, where the real MobiFlight Connector runs alongside X-Plane.
+mfx never talks to a simulator.
+
+```
+ Linux (mfx)                                         Windows
+ ───────────                                         ───────
+ flash MobiFlight firmware   ──  Arduino board  ──►  MobiFlight Connector ◄─► X-Plane
+ write device layout (.mfmc)                               ▲
+ bench-test buttons / LEDs                                 │
+ edit X-Plane items (.mfproj) ─────  .mfproj file  ────────┘
+```
 
 ## Build
 ```
 cargo build --release
 cargo test
 ```
+Needs `libudev` (Debian/Ubuntu: `sudo apt install libudev-dev pkg-config`). Flashing
+firmware also needs `avrdude` from your package manager.
 
 ## Linux setup
-Add yourself to the serial group, then re-login: `sudo usermod -aG dialout $USER`
-(`uucp` on Arch).
+Add yourself to the serial group, then log out and back in:
+`sudo usermod -aG dialout $USER` (`uucp` on Arch).
 
 ## Usage
-```
-mfx ports                              # list serial ports / detected boards
-mfx import cfg.mcc -o cfg.json         # convert .mcc/.mfproj to native JSON
-mfx validate cfg.mfproj                # show what imports and what is skipped
-mfx run cfg.mfproj --host 127.0.0.1    # headless
-mfx [cfg.mfproj] [--port /dev/ttyACM0]   # no subcommand = open the TUI (also works with no boards / no X-Plane)
-```
-### Board setup (device layout and firmware)
-```
-mfx board-read  --port COM5 -o adf.mfmc          # read the board's stored layout into a MobiFlight .mfmc
-mfx board-write adf.mfmc --port COM5 [--apply]   # write a .mfmc to the board (dry run without --apply)
-mfx fetch-firmware                               # download MobiFlight firmware + avrdude (needs curl, tar/unzip)
-mfx board-flash --port COM5 --type nano [--apply] [--reset] [--hex f] [--version 3.1.4]
-```
-`board-flash` installs MobiFlight firmware on a blank Nano/Uno/Mega (the `--type` can't be auto-detected).
-On Linux, install `avrdude` from your package manager; on Windows the fetched release bundles it.
-Flashing keeps the stored device layout (verified on a Nano); `--reset` installs the wipe firmware.
 
-### Authoring on Linux, running MobiFlight on Windows
-Build configs here and open the exported `.mfproj` in MobiFlight Connector on the sim machine:
+### Boards
 ```
-mfx new my.json
-mfx add-output my.json --name "Gear Light" --controller "My Board/ SN-123" --dataref sim/cockpit/gear --pin "LED 1"
-mfx add-output my.json --name Alt --controller "My Board/ SN-123" --dataref sim/altitude --seg MAX1:1 --digits 0,1,2,3 --transform '$ / 10'
-mfx add-input  my.json --name Gear --controller "My Board/ SN-123" --device GearSw \
+mfx ports                                        # USB serial ports and detected MobiFlight boards
+mfx fetch-firmware                               # download MobiFlight firmware (needs curl, tar/unzip)
+mfx board-flash --port /dev/ttyUSB0 --type nano [--apply] [--reset] [--hex f] [--version 3.1.4]
+mfx board-read  --port /dev/ttyUSB0 -o panel.mfmc       # save the board's device layout
+mfx board-write panel.mfmc --port /dev/ttyUSB0 [--apply] # write a layout (dry run without --apply)
+mfx monitor [my.mfproj] [--port /dev/ttyUSB0]    # print button/encoder events (and which item they hit)
+```
+`board-flash` installs MobiFlight firmware on a blank Nano/Uno/Mega; `--type` can't be
+auto-detected. Flashing keeps the stored device layout. `--reset` installs the wipe firmware.
+
+### Projects (`.mfproj`)
+`.mfproj` is the working format, and mfx edits it in place. Items mfx doesn't understand
+(servos, steppers, shift-register outputs, MobiFlight variables, other simulators) are kept
+unchanged. Saving a file you haven't edited writes it back byte-for-byte, and an edit only
+changes the fields it touches.
+```
+mfx new my.mfproj
+mfx add-output my.mfproj --name "Gear Light" --controller "My Board/ SN-123" --dataref sim/cockpit/gear --pin "LED 1"
+mfx add-output my.mfproj --name Alt --controller "My Board/ SN-123" --dataref sim/altitude --seg MAX1:1 --digits 0,1,2,3 --transform '$ / 10'
+mfx add-input  my.mfproj --name Gear --controller "My Board/ SN-123" --device GearSw \
     --on onPress=cmd:sim/flight_controls/landing_gear_down --on onRelease=set:sim/foo:0
-mfx export my.json            # writes my.mfproj
+mfx remove     my.mfproj "Gear Light"
+mfx validate   my.mfproj                 # summary plus the items mfx can't edit
+mfx export     old.mcc                   # convert a legacy .mcc to old.mfproj
 ```
-`import`/`export` also converts existing `.mcc`/`.mfproj`. Export is X-Plane only: items using other
-sources, steppers/servos/shift-register outputs are dropped on import. Exported files use the
-documented MobiFlight JSON shape (round-trip tested against `.mfproj`/`.mcc` fixtures) but
-have not been opened in a real Windows MobiFlight yet. The board's own device layout
-(EEPROM config) can be read and written with `mfx board-read` / `board-write`.
+Legacy `.mcc` files are import-only, and any items mfx can't represent are dropped (and
+listed) when you convert one. For a lossless conversion, open the `.mcc` in MobiFlight
+Connector and save it as `.mfproj` there.
 
-TUI keys: `d` delete item, `x` export `.mfproj`,  up/down select, space toggle item, `s` save native JSON (`<project>.mfx.json`), `q` quit.
+### Editor
+`mfx my.mfproj` (or `mfx tui my.mfproj`) opens the terminal editor.
+
+| Key | Action |
+|---|---|
+| ↑/↓, j/k, PgUp/PgDn | select item |
+| space | toggle item active |
+| d | delete item |
+| s | save the `.mfproj` (opening a `.mcc` saves a new `.mfproj` next to it) |
+| c | connect to / disconnect from the detected boards for bench testing |
+| t | (connected) toggle a test pattern on the selected output |
+| r | rescan serial ports |
+| q | quit (asks again if there are unsaved changes) |
+
+While connected, pressing a button or turning an encoder logs the event and selects the
+item configured for it.
 
 ## Supported
-Buttons, encoders (incl. input shift registers / multiplexers), outputs/LEDs (on/PWM),
-MAX7219 7-segment modules, I2C LCDs; X-Plane datarefs and commands; modifiers
-(transform, comparison, interpolation), preconditions and config references.
+Buttons and encoders (including input shift registers and multiplexers), outputs/LEDs
+(on/off and PWM), MAX7219 7-segment modules, I2C LCDs. X-Plane datarefs and commands,
+modifiers (transform, comparison, interpolation), preconditions and config references.
 
-## Not supported (skipped with a warning on import)
-Servos, steppers, shift-register outputs, analog inputs, non-X-Plane sources/actions,
-variable preconditions, HID devices, firmware flashing on the Arduino Micro.
+## Not editable (kept as-is in `.mfproj`)
+Servos, steppers, shift-register outputs, analog inputs, non-X-Plane sources and actions,
+MobiFlight variables. Firmware flashing on the Arduino Micro is not supported.
 
-Note: `.mfproj` JSON field names for LED/LCD/interpolation are inferred and only verified
-against the bundled fixtures.
-
-## Development
-See `docs/architecture.md` for the module layout and `docs/hardware-status.md` for what has
-been verified on real hardware.
+See `docs/hardware-status.md` for what has been checked against real boards and a real
+MobiFlight install, and `docs/architecture.md` for the code layout.
