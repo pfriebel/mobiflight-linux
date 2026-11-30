@@ -3,7 +3,7 @@
 //!
 //! - [`board`]: everything that talks to a MobiFlight Arduino over serial
 //! - [`config`]: the project model, `.mcc`/`.mfproj` import/export, authoring
-//! - [`ui`]: terminal editor
+//! - [`ui`]: board GUI and terminal project editor
 
 pub mod board;
 pub mod config;

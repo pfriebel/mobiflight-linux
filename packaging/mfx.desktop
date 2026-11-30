@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=mfx
+GenericName=MobiFlight board setup
+Comment=Flash, configure and test MobiFlight Arduino boards
+Exec=mfx gui
+Icon=input-gaming
+Terminal=false
+Categories=Utility;Electronics;
+StartupWMClass=mfx

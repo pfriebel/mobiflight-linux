@@ -9,7 +9,7 @@ simulator; MobiFlight Connector on Windows does that with the boards and files m
  (MobiFlight firmware)               │  flash, layout (.mfmc)     │
                                      │  bench (live I/O test) ◄───┤ (items name the events,
                                      ▼                            │  outputs get test patterns)
-                                  ui::tui  /  main.rs (CLI) ◄─────┘
+                       ui::gui (boards) / ui::tui / main.rs ◄─────┘
 ```
 
 ## Modules
@@ -23,12 +23,14 @@ simulator; MobiFlight Connector on Windows does that with the boards and files m
 | `board::mfmc` | `.mfmc` XML ⇄ wire format for that layout |
 | `board::flash` | install firmware with `avrdude`, fetch MobiFlight releases |
 | `board::bench` | live test: match input events to project items, drive outputs with test patterns |
+| `board::edit` | layout editing rules: pins per device, conflicts, board limits, EEPROM size, new-device defaults |
 | `config` | `Project` / `Item` model, `load_any`, atomic `.mfproj` save |
 | `config::mfproj` | `.mfproj` (JSON) import and lossless export |
 | `config::mcc` | legacy `.mcc` (XML) import |
 | `config::expr` | MobiFlight-compatible expression evaluator (transforms, comparisons) |
 | `config::author` | build items from CLI arguments (`add-output`, `add-input`) |
-| `ui::tui` | terminal editor (`Editor` holds the state; `run` draws it and handles keys) |
+| `ui::gui` | board GUI (egui). `state::App` holds all logic and runs serial jobs on background threads through the `Ops` trait; `mod.rs` only draws it and collects `Action`s |
+| `ui::tui` | terminal project editor (`Editor` holds the state; `run` draws it and handles keys) |
 
 ## Lossless `.mfproj` round-trip
 `.mfproj` is the working format, and files have to come back to MobiFlight Connector
@@ -50,6 +52,13 @@ without losing anything mfx doesn't model.
 
 `.mcc` has no such origin. Converting one produces a fresh `.mfproj`, and its unsupported
 items are dropped with a warning.
+
+## Board GUI
+`mfx gui` (the default with no arguments) is for board work only. Projects are edited in
+MobiFlight Connector on Windows. `App::tick` runs every frame: it collects finished
+jobs, live events and hotplug changes (a port rescan every 2 s). Every job opens the
+serial port itself, so starting one drops the live test connection first. The live test
+shows the layout stored on the board, not the edited one.
 
 ## Testing
 Unit tests sit in each module. Board code is tested with in-memory serial streams, bench

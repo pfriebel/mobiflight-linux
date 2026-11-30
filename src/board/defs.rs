@@ -13,6 +13,9 @@ pub struct Connection {
     pub extra_connection_retry: bool,
     #[serde(default)]
     pub delay_after_firmware_update: u64,
+    /// Bytes available for the stored device layout.
+    #[serde(default, rename = "EEPROMSize")]
+    pub eeprom_size: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -47,6 +50,45 @@ pub struct Board {
     pub info: Info,
     #[serde(default)]
     pub avr_dude_settings: Option<AvrDudeSettings>,
+    #[serde(default)]
+    pub module_limits: ModuleLimits,
+    #[serde(default)]
+    pub pins: Vec<Pin>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ModuleLimits {
+    #[serde(default)]
+    pub max_buttons: usize,
+    #[serde(default)]
+    pub max_outputs: usize,
+    #[serde(default)]
+    pub max_encoders: usize,
+    #[serde(default)]
+    pub max_led_segments: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Pin {
+    #[serde(rename = "Pin")]
+    pub pin: u32,
+    #[serde(rename = "isPWM", default)]
+    pub pwm: bool,
+    #[serde(rename = "isAnalog", default)]
+    pub analog: bool,
+    #[serde(rename = "isI2C", default)]
+    pub i2c: bool,
+}
+
+impl Board {
+    /// Firmware family used by `by_key` and flashing: `nano`, `uno`, `mega` or `micro`.
+    pub fn key(&self) -> &str {
+        self.info
+            .firmware_base_name
+            .strip_prefix("mobiflight_")
+            .unwrap_or(&self.info.firmware_base_name)
+    }
 }
 
 fn default_delay() -> u64 {
@@ -63,6 +105,7 @@ impl Default for Connection {
             dtr_enable: true,
             extra_connection_retry: true,
             delay_after_firmware_update: 0,
+            eeprom_size: None,
         }
     }
 }
@@ -85,6 +128,11 @@ pub fn all() -> Vec<Board> {
 pub fn by_key(key: &str) -> Option<Board> {
     let base = format!("mobiflight_{}", key.to_lowercase());
     all().into_iter().find(|b| b.info.firmware_base_name == base)
+}
+
+/// Looks up a board by the type its firmware reports, e.g. `MobiFlight Nano`.
+pub fn by_mobiflight_type(kind: &str) -> Option<Board> {
+    all().into_iter().find(|b| b.info.mobi_flight_type == kind)
 }
 
 /// Extracts (vid, pid) from hardware id patterns like `^VID_2341&PID_0010`.
@@ -160,6 +208,16 @@ mod tests {
     #[test]
     fn embedded_boards_parse() {
         assert_eq!(all().len(), 4);
+    }
+
+    #[test]
+    fn pins_and_limits_are_loaded() {
+        let nano = by_mobiflight_type("MobiFlight Nano").unwrap();
+        assert_eq!(nano.key(), "nano");
+        assert_eq!(nano.pins.len(), 20);
+        assert!(nano.pins.iter().any(|p| p.pin == 3 && p.pwm));
+        assert_eq!(nano.module_limits.max_buttons, 18);
+        assert_eq!(nano.connection.eeprom_size, Some(286));
     }
 
     #[test]

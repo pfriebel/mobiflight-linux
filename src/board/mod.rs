@@ -5,6 +5,7 @@
 pub mod bench;
 pub mod defs;
 pub mod device;
+pub mod edit;
 pub mod flash;
 pub mod layout;
 pub mod mfmc;

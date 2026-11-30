@@ -18,16 +18,20 @@ cargo clippy --all-targets
 cargo fmt
 cargo run -- validate tests/fixtures/toliss_mini_ovh.mfproj
 ```
-Runtime needs `libudev` (serialport) and, for `board-flash`, `avrdude`.
+Runtime needs `libudev` (serialport), an X11/Wayland desktop with OpenGL for the GUI, and,
+for flashing, `avrdude`.
 
 ## Layout
 - `src/board/`: serial side. `protocol` (CmdMessenger codec), `device` (GetConfig parsing),
-  `defs` (embedded `boards/*.board.json`, USB discovery), `layout` (read/write the board's
+  `defs` (embedded `boards/*.board.json`, USB discovery), `edit` (layout rules: pin
+  conflicts, limits, EEPROM size), `layout` (read/write the board's
   stored config), `mfmc` (`.mfmc` file format), `flash` (avrdude firmware install),
   `bench` (live I/O test). `mod.rs` holds the `Board` session and the `BoardApi` trait.
 - `src/config/`: `Project` model; `mfproj` (lossless import/export), `mcc` (legacy
   import), `expr` (MobiFlight expressions), `author` (CLI item builders).
-- `src/ui/tui.rs`: terminal editor.
+- `src/ui/gui/`: board GUI (egui, `mfx gui`, the default). `state.rs` holds the logic behind
+  the `Ops` trait (tested with fakes); `mod.rs` only draws. Board-only: no project editing.
+- `src/ui/tui.rs`: terminal project editor.
 
 ## Rules
 - `.mfproj` round-trips must stay lossless: never drop or rewrite fields mfx doesn't

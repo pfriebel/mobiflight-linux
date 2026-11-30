@@ -28,7 +28,30 @@ Add yourself to the serial group, then log out and back in:
 
 ## Usage
 
-### Boards
+### Board GUI
+`mfx` (or `mfx gui`) opens the board window:
+
+- **Boards** (left): plugged-in USB boards, detected automatically. Selecting one reads
+  its name, firmware and stored layout.
+- **Layout**: add, edit, reorder and remove buttons, encoders, outputs and MAX7219
+  7-segment modules. Pins are picked from the board's real pin list, with analog pins under
+  their board labels (`A0`…; the Nano's A6/A7 are analog-only and not offered). Conflicts, pins the
+  board doesn't have, device limits and the EEPROM size are checked as you type. **Write
+  to board** stores the layout and reads it back to verify it. Layouts can also be
+  saved and opened as `.mfmc` files, the format MobiFlight Connector uses.
+- **Test I/O**: connect to the board, watch button and encoder events, light outputs and
+  show `88888888` on 7-segment displays. It uses the layout stored on the board.
+- **Firmware**: download MobiFlight firmware, then flash MobiFlight or the reset firmware.
+
+To start it from the desktop menu after `cargo install --path .`:
+`sed "s|^Exec=.*|Exec=$HOME/.cargo/bin/mfx gui|" packaging/mfx.desktop > ~/.local/share/applications/mfx.desktop`
+(the full path matters because desktop launchers don't always have `~/.cargo/bin` on `PATH`).
+
+The GUI needs an X11 or Wayland desktop with OpenGL. Devices mfx can't edit yet
+(servos, steppers, LCDs, shift registers and so on) are shown but stop **Write to board**.
+They are kept when you save a `.mfmc`.
+
+### Boards (command line)
 ```
 mfx ports                                        # USB serial ports and detected MobiFlight boards
 mfx fetch-firmware                               # download MobiFlight firmware (needs curl, tar/unzip)
@@ -59,8 +82,8 @@ Legacy `.mcc` files are import-only, and any items mfx can't represent are dropp
 listed) when you convert one. For a lossless conversion, open the `.mcc` in MobiFlight
 Connector and save it as `.mfproj` there.
 
-### Editor
-`mfx my.mfproj` (or `mfx tui my.mfproj`) opens the terminal editor.
+### Project editor (terminal)
+`mfx my.mfproj` (or `mfx tui my.mfproj`) opens the terminal project editor.
 
 | Key | Action |
 |---|---|

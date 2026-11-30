@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 #[derive(Parser)]
 #[command(
     name = "mfx",
-    about = "Configure MobiFlight boards and X-Plane projects on Linux (opens the editor when run without a subcommand)",
+    about = "Configure MobiFlight boards and X-Plane projects on Linux (opens the board GUI when run without arguments)",
     version,
     args_conflicts_with_subcommands = true
 )]
@@ -147,7 +147,9 @@ enum Cmd {
         #[arg(long = "port")]
         ports: Vec<String>,
     },
-    /// Open the interactive editor
+    /// Open the board configuration window
+    Gui,
+    /// Open the terminal project editor
     Tui {
         /// Project (.mfproj, or a legacy .mcc to convert); starts empty if omitted
         project: Option<PathBuf>,
@@ -197,7 +199,12 @@ fn load_or_new(file: &Path) -> Result<config::Project> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.command.unwrap_or(Cmd::Tui { project: cli.project }) {
+    let default = match cli.project {
+        Some(project) => Cmd::Tui { project: Some(project) },
+        None => Cmd::Gui,
+    };
+    match cli.command.unwrap_or(default) {
+        Cmd::Gui => mfx::ui::gui::run()?,
         Cmd::Ports { all } => {
             let ports: Vec<_> = defs::discover()
                 .into_iter()

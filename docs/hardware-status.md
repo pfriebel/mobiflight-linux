@@ -12,16 +12,20 @@ real files or fakes only; **inferred** = written from documentation or guesswork
 | Firmware flash on Uno / Mega | tested | same avrdude path as Nano (`arduino`/`wiring` programmers) |
 | Firmware flash on Micro | not supported | avr109 (Caterina) bootloader needs a 1200-baud touch reset first |
 | `board-read` (`.mfmc`) | verified | Linux, Nano clone (FTDI) `adf`, fw 3.1.4: layout matches `samples/adf.mfmc` (no `PowerSavingTime` in the read) |
-| `board-write` (`.mfmc`) | tested | not yet run against a real board on Linux |
+| `board-write` (`.mfmc`) | verified | via the GUI (same `layout::write`): Linux, `adf` board, added a button on A3 (pin 17); written, read back and verified |
 | Bench test: inputs (`monitor`) | verified | Linux, `adf` board: encoders onLeft/onRight and button onPress/onRelease, each matched to its `.mfproj` item. onLeftFast/onRightFast not seen; onHold/onLongRelease are probably computed by MobiFlight Connector, not sent by firmware |
 | Bench test: 7-segment outputs (editor `t`) | verified | Linux, `adf` board: MAX7219 modules show 8s and blank again |
 | Bench test: pin/LED and LCD outputs | tested | fake board only; no such device on the test board |
 | Board auto-detect | verified | Linux, `/dev/ttyUSB0` found by USB id; FTDI/CH340 ids are shared by Nano/Uno/Mega, so the type comes from the firmware |
+| GUI: detect + read board | verified | Linux, `adf` board: found on `/dev/ttyUSB0` at startup, layout and pin map match `samples/adf.mfmc` |
+| GUI: live test | verified | Linux, `adf` board: connects, lists the stored devices, and the newly written A3 button shows its events. Output toggles from the GUI not yet confirmed |
+| GUI: write layout | verified | see `board-write` |
+| GUI: flash firmware | tested | fake `Ops` only; same `flash::flash` as the CLI |
 | `.mfproj` unedited round-trip | tested | byte-identical for the ToLiss fixture |
 | `.mfproj` edited items | tested | only edited fields change; **not yet opened in Windows MobiFlight** |
 | `.mfproj` for new items (`add-*`) | inferred | field names for LED / LCD / interpolation only checked against fixtures |
 | `.mcc` import (X-Plane) | tested | ZIBO MCP/EFIS/overhead fixtures |
-| Running on Linux | partly | builds, tests pass, editor runs, board read + input monitor work; needs the `dialout` group |
+| Running on Linux | partly | builds, tests pass, GUI runs, board read/write + input test work; needs the `dialout` group |
 
 ## Linux-specific to check
 - DTR reset behaviour on connect (Nano/Uno reset when the port opens). It worked on the
