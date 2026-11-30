@@ -2,6 +2,7 @@
 //! the board: wire protocol, device list, board definitions, stored layout
 //! (`.mfmc`) and firmware flashing.
 
+pub mod bench;
 pub mod defs;
 pub mod device;
 pub mod flash;
@@ -14,6 +15,7 @@ use crate::board::protocol::{cmd, encode, Decoder, Message};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -64,7 +66,7 @@ pub enum BoardEvent {
     },
 }
 
-/// Output side of a board, abstracted so the engine can be tested without hardware.
+/// Output side of a board, abstracted so bench tests can run without hardware.
 pub trait BoardApi: Send + Sync {
     fn info(&self) -> &BoardInfo;
     fn set_output(&self, name: &str, value: i32) -> Result<()>;
@@ -76,6 +78,14 @@ pub trait BoardApi: Send + Sync {
 pub struct Board {
     info: BoardInfo,
     writer: Mutex<Box<dyn Write + Send>>,
+    /// Tells the reader thread to exit (and release the port) when the board is dropped.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Board {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn read_until<R: Read>(
@@ -145,6 +155,7 @@ impl Board {
         Board {
             info,
             writer: Mutex::new(writer),
+            stop: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -178,7 +189,8 @@ impl Board {
         )?;
 
         let board = Arc::new(Board::new(info, Box::new(writer)));
-        std::thread::spawn(move || reader_loop(index, reader, dec, events));
+        let stop = board.stop.clone();
+        std::thread::spawn(move || reader_loop(index, reader, dec, events, &stop));
         Ok(board)
     }
 
@@ -270,9 +282,9 @@ fn to_events(board: usize, m: Message) -> Option<BoardEvent> {
     }
 }
 
-fn reader_loop<R: Read>(board: usize, mut r: R, mut dec: Decoder, tx: Sender<BoardEvent>) {
+fn reader_loop<R: Read>(board: usize, mut r: R, mut dec: Decoder, tx: Sender<BoardEvent>, stop: &AtomicBool) {
     let mut buf = [0u8; 256];
-    loop {
+    while !stop.load(Ordering::Relaxed) {
         match r.read(&mut buf) {
             Ok(0) => std::thread::sleep(Duration::from_millis(5)),
             Ok(n) => {
@@ -386,7 +398,8 @@ mod tests {
             Cursor::new(b"7,Btn,0;6,Enc,2;29,SR,4,1;".to_vec()),
             ErrorKind::BrokenPipe,
         );
-        let handle = std::thread::spawn(move || reader_loop(0, r, std::mem::take(&mut dec), tx));
+        let handle =
+            std::thread::spawn(move || reader_loop(0, r, std::mem::take(&mut dec), tx, &AtomicBool::new(false)));
         let evs: Vec<_> = (0..3)
             .map(|_| rx.recv_timeout(Duration::from_secs(1)).unwrap())
             .collect();

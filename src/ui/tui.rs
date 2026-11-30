@@ -1,5 +1,7 @@
-//! Terminal UI for editing a `.mfproj` offline: detected boards, item list, item details.
+//! Terminal UI for editing a `.mfproj`: detected boards, item list, item details, and
+//! an optional bench-test connection to the boards (no simulator involved).
 
+use crate::board::bench::{self, Bench};
 use crate::board::defs::{self, PortCandidate};
 use crate::config::{Display, Item, ItemKind, Modifier, Project};
 use anyhow::Result;
@@ -9,6 +11,7 @@ use ratatui::style::{Color, Modifier as Style_, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -20,8 +23,15 @@ pub struct Editor {
     pub dirty: bool,
     pub status: String,
     pub ports: Vec<PortCandidate>,
+    pub bench: Option<Bench>,
+    /// Bench-test messages, newest last.
+    pub log: VecDeque<String>,
+    /// GUIDs of outputs currently showing their test pattern.
+    lit: HashSet<String>,
     quit_armed: bool,
 }
+
+const LOG_LINES: usize = 200;
 
 impl Editor {
     pub fn new(project: Project, save_to: PathBuf) -> Self {
@@ -31,8 +41,92 @@ impl Editor {
             dirty: false,
             status: String::new(),
             ports: vec![],
+            bench: None,
+            log: VecDeque::new(),
+            lit: HashSet::new(),
             quit_armed: false,
         }
+    }
+
+    fn note(&mut self, line: String) {
+        if self.log.len() == LOG_LINES {
+            self.log.pop_front();
+        }
+        self.log.push_back(line);
+    }
+
+    /// Connects to all detected MobiFlight boards, or disconnects if connected.
+    pub fn toggle_bench(&mut self) {
+        if self.bench.take().is_some() {
+            self.lit.clear();
+            self.note("disconnected".into());
+            return;
+        }
+        let ports: Vec<PortCandidate> = self.ports.iter().filter(|p| p.board.is_some()).cloned().collect();
+        if ports.is_empty() {
+            self.status = "no MobiFlight boards detected (r to rescan)".into();
+            return;
+        }
+        let (b, errors) = Bench::connect(&ports);
+        for e in errors {
+            self.note(e);
+        }
+        for board in &b.boards {
+            let i = board.info();
+            self.note(format!(
+                "connected {} '{}' {} fw {} on {} ({} devices) - press buttons/turn encoders, t tests an output",
+                i.kind,
+                i.name,
+                i.serial,
+                i.version,
+                i.port,
+                i.devices.len()
+            ));
+        }
+        if !b.boards.is_empty() {
+            self.bench = Some(b);
+        }
+    }
+
+    /// Handles queued board events; returns the item to select for the last input seen.
+    pub fn pump(&mut self) -> Option<usize> {
+        let bench = self.bench.as_ref()?;
+        let mut select = None;
+        let lines: Vec<String> = bench
+            .poll()
+            .iter()
+            .map(|ev| {
+                let (line, hit) = bench::describe_event(ev, bench, &self.project);
+                select = hit.or(select);
+                line
+            })
+            .collect();
+        for l in lines {
+            self.note(l);
+        }
+        select
+    }
+
+    /// Toggles the test pattern on the selected output.
+    pub fn test_output(&mut self, i: usize) {
+        let Some(item) = self.project.items.get(i) else { return };
+        let Some(bench) = &self.bench else {
+            self.status = "not connected: press c to connect to the boards".into();
+            return;
+        };
+        let on = !self.lit.contains(&item.guid);
+        let line = match bench::test_output(bench, item, on) {
+            Ok(what) => {
+                if on {
+                    self.lit.insert(item.guid.clone());
+                } else {
+                    self.lit.remove(&item.guid);
+                }
+                format!("test '{}': {what}", item.name)
+            }
+            Err(e) => format!("test '{}': {e:#}", item.name),
+        };
+        self.note(line);
     }
 
     pub fn toggle(&mut self, i: usize) {
@@ -168,6 +262,24 @@ fn details(it: &Item) -> Vec<Line<'static>> {
 }
 
 fn draw_ports(f: &mut Frame, ed: &Editor, area: Rect) {
+    if let Some(b) = &ed.bench {
+        let lines: Vec<Line> = b
+            .boards
+            .iter()
+            .map(|b| {
+                let i = b.info();
+                Line::from(Span::styled(
+                    format!("{:<16} {} '{}' {}  connected", i.port, i.kind, i.name, i.serial),
+                    Style::default().fg(Color::Cyan),
+                ))
+            })
+            .collect();
+        f.render_widget(
+            Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title("Boards (bench test)")),
+            area,
+        );
+        return;
+    }
     let mut lines: Vec<Line> = ed
         .ports
         .iter()
@@ -203,6 +315,7 @@ fn draw(f: &mut Frame, ed: &Editor, state: &mut ListState) {
         .constraints([
             Constraint::Length(boards + 2),
             Constraint::Min(6),
+            Constraint::Length(if ed.log.is_empty() { 0 } else { 7 }),
             Constraint::Length(1),
         ])
         .split(f.area());
@@ -256,9 +369,25 @@ fn draw(f: &mut Frame, ed: &Editor, state: &mut ListState) {
         cols[1],
     );
 
-    let help = "space toggle  d delete  s save  r rescan  q quit";
+    let height = rows[2].height.saturating_sub(2) as usize;
+    let log: Vec<Line> = ed
+        .log
+        .iter()
+        .skip(ed.log.len().saturating_sub(height))
+        .map(|l| Line::from(l.as_str()))
+        .collect();
+    f.render_widget(
+        Paragraph::new(log).block(Block::default().borders(Borders::ALL).title("Bench")),
+        rows[2],
+    );
+
+    let help = if ed.bench.is_some() {
+        "t test output  c disconnect  space toggle  d delete  s save  q quit"
+    } else {
+        "space toggle  d delete  s save  c connect boards  r rescan  q quit"
+    };
     let status = if ed.status.is_empty() { help } else { ed.status.as_str() };
-    f.render_widget(Paragraph::new(status), rows[2]);
+    f.render_widget(Paragraph::new(status), rows[3]);
 }
 
 pub fn run(mut ed: Editor) -> Result<()> {
@@ -268,8 +397,11 @@ pub fn run(mut ed: Editor) -> Result<()> {
     state.select(Some(0));
     let result = (|| -> Result<()> {
         loop {
+            if let Some(i) = ed.pump() {
+                state.select(Some(i));
+            }
             terminal.draw(|f| draw(f, &ed, &mut state))?;
-            if !event::poll(Duration::from_millis(250))? {
+            if !event::poll(Duration::from_millis(50))? {
                 continue;
             }
             let Event::Key(k) = event::read()? else { continue };
@@ -302,6 +434,8 @@ pub fn run(mut ed: Editor) -> Result<()> {
                     state.select(Some(sel.min(ed.project.items.len().saturating_sub(1))));
                 }
                 KeyCode::Char('s') => ed.save(),
+                KeyCode::Char('c') => ed.toggle_bench(),
+                KeyCode::Char('t') => ed.test_output(sel),
                 KeyCode::Char('r') => {
                     ed.ports = defs::discover();
                     ed.status = format!("{} serial port(s) found", ed.ports.len());

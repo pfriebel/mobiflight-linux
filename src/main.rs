@@ -1,5 +1,6 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
+use mfx::board::bench::{self, Bench};
 use mfx::board::defs;
 use mfx::config::{self, author};
 use std::path::{Path, PathBuf};
@@ -20,8 +21,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// List serial ports and detected MobiFlight boards
-    Ports,
+    /// List USB serial ports and detected MobiFlight boards
+    Ports {
+        /// Also list non-USB ports (e.g. /dev/ttyS*)
+        #[arg(long)]
+        all: bool,
+    },
     /// Check that a .mfproj/.mcc loads and list items mfx can't edit
     Validate { file: PathBuf },
     /// Convert a legacy .mcc to .mfproj (or rewrite a .mfproj)
@@ -134,6 +139,14 @@ enum Cmd {
         #[arg(long)]
         apply: bool,
     },
+    /// Connect to boards and print every button/encoder event (Ctrl-C to stop)
+    Monitor {
+        /// Project (.mfproj/.mcc) used to name the item each event belongs to
+        project: Option<PathBuf>,
+        /// Serial port(s) to use instead of auto-detection (repeatable)
+        #[arg(long = "port")]
+        ports: Vec<String>,
+    },
     /// Open the interactive editor
     Tui {
         /// Project (.mfproj, or a legacy .mcc to convert); starts empty if omitted
@@ -185,8 +198,15 @@ fn load_or_new(file: &Path) -> Result<config::Project> {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(Cmd::Tui { project: cli.project }) {
-        Cmd::Ports => {
-            for p in defs::discover() {
+        Cmd::Ports { all } => {
+            let ports: Vec<_> = defs::discover()
+                .into_iter()
+                .filter(|p| all || p.description.starts_with("USB"))
+                .collect();
+            if ports.is_empty() {
+                println!("no USB serial ports found (is the board plugged in? --all lists every port)");
+            }
+            for p in ports {
                 let board = p
                     .board
                     .map(|b| b.info.friendly_name)
@@ -327,6 +347,55 @@ fn main() -> Result<()> {
                 );
             } else {
                 println!("reset firmware installed on {port}");
+            }
+        }
+        Cmd::Monitor { project, ports } => {
+            let project = match &project {
+                Some(p) => config::load_any(p)?.project,
+                None => config::Project::new(""),
+            };
+            let candidates: Vec<defs::PortCandidate> = if ports.is_empty() {
+                defs::discover().into_iter().filter(|p| p.board.is_some()).collect()
+            } else {
+                let known = defs::discover();
+                ports
+                    .iter()
+                    .map(|port| {
+                        known
+                            .iter()
+                            .find(|k| &k.port == port)
+                            .cloned()
+                            .unwrap_or(defs::PortCandidate {
+                                port: port.clone(),
+                                description: String::new(),
+                                board: None,
+                            })
+                    })
+                    .collect()
+            };
+            if candidates.is_empty() {
+                bail!("no MobiFlight boards detected (use --port to force a port)");
+            }
+            let (bench, errors) = Bench::connect(&candidates);
+            for e in &errors {
+                eprintln!("error: {e}");
+            }
+            if bench.boards.is_empty() {
+                bail!("could not connect to any board");
+            }
+            for b in &bench.boards {
+                let i = b.info();
+                println!("{} '{}' {} fw {} on {}", i.kind, i.name, i.serial, i.version, i.port);
+                for d in &i.devices {
+                    println!("  {:?} {}", d.kind, d.name);
+                }
+            }
+            println!("waiting for input events (Ctrl-C to stop)");
+            loop {
+                for ev in bench.poll() {
+                    println!("{}", bench::describe_event(&ev, &bench, &project).0);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
         Cmd::Tui { project } => {
