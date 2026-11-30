@@ -18,7 +18,7 @@ real files or fakes only; **inferred** = written from documentation or guesswork
 | Bench test: pin/LED and LCD outputs | tested | fake board only; no such device on the test board |
 | Board auto-detect | verified | Linux, `/dev/ttyUSB0` found by USB id; FTDI/CH340 ids are shared by Nano/Uno/Mega, so the type comes from the firmware |
 | GUI: detect + read board | verified | Linux, `adf` board: found on `/dev/ttyUSB0` at startup, layout and pin map match `samples/adf.mfmc` |
-| GUI: live test | verified | Linux, `adf` board: connects, lists the stored devices, and the newly written A3 button shows its events. Output toggles from the GUI not yet confirmed |
+| GUI: live test | verified | Linux, `adf` board: connects, lists the stored devices, the newly written A3 button shows its events, and the 7-segment toggles light and blank both MAX7219 modules |
 | GUI: write layout | verified | see `board-write` |
 | GUI: flash firmware | tested | fake `Ops` only; same `flash::flash` as the CLI |
 | `.mfproj` unedited round-trip | tested | byte-identical for the ToLiss fixture |
