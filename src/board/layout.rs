@@ -24,10 +24,7 @@ fn open(port: &str) -> Result<Link> {
         .find(|p| p.port == port)
         .and_then(|p| p.board);
     let conn = definition.map(|b| b.connection).unwrap_or_default();
-    let mut sp = serialport::new(port, 115_200)
-        .timeout(Duration::from_millis(50))
-        .open()
-        .with_context(|| format!("cannot open {port}"))?;
+    let mut sp = super::open_port(port)?;
     sp.write_data_terminal_ready(conn.dtr_enable).ok();
     std::thread::sleep(Duration::from_millis(conn.connection_delay));
     sp.clear(serialport::ClearBuffer::All).ok();

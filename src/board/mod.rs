@@ -20,6 +20,29 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Opens a board's serial port, explaining the usual Linux failures.
+pub(crate) fn open_port(port: &str) -> Result<Box<dyn serialport::SerialPort>> {
+    serialport::new(port, 115_200)
+        .timeout(Duration::from_millis(50))
+        .open()
+        .map_err(|e| {
+            let hint = match e.kind() {
+                serialport::ErrorKind::Io(ErrorKind::PermissionDenied) => {
+                    "\nyour user can't access serial ports: run `sudo usermod -aG dialout $USER` \
+                     (`uucp` on Arch), then log out and back in (or run mfx via `sg dialout -c \"mfx ...\"`)"
+                }
+                serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(ErrorKind::NotFound) => {
+                    "\nthe board was unplugged or the port name is wrong (see `mfx ports`)"
+                }
+                _ if e.to_string().to_lowercase().contains("busy") => {
+                    "\nthe port is in use, probably by another mfx or the Arduino IDE"
+                }
+                _ => "",
+            };
+            anyhow!("cannot open {port}: {e}{hint}")
+        })
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BoardInfo {
     pub port: String,
@@ -167,10 +190,7 @@ impl Board {
         events: Sender<BoardEvent>,
     ) -> Result<Arc<Board>> {
         let conn = definition.map(|b| b.connection.clone()).unwrap_or_default();
-        let mut sp = serialport::new(port, 115_200)
-            .timeout(Duration::from_millis(50))
-            .open()
-            .with_context(|| format!("cannot open {port}"))?;
+        let mut sp = open_port(port)?;
         sp.write_data_terminal_ready(conn.dtr_enable).ok();
         std::thread::sleep(Duration::from_millis(conn.connection_delay));
         sp.clear(serialport::ClearBuffer::All).ok();
