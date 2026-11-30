@@ -14,7 +14,8 @@ real files or fakes only; **inferred** = written from documentation or guesswork
 | `board-read` (`.mfmc`) | verified | Linux, Nano clone (FTDI) `adf`, fw 3.1.4: layout matches `samples/adf.mfmc` (no `PowerSavingTime` in the read) |
 | `board-write` (`.mfmc`) | tested | not yet run against a real board on Linux |
 | Bench test: inputs (`monitor`) | verified | Linux, `adf` board: encoders onLeft/onRight and button onPress/onRelease, each matched to its `.mfproj` item. onLeftFast/onRightFast not seen; onHold/onLongRelease are probably computed by MobiFlight Connector, not sent by firmware |
-| Bench test: outputs (editor `t`) | tested | fake board only |
+| Bench test: 7-segment outputs (editor `t`) | verified | Linux, `adf` board: MAX7219 modules show 8s and blank again |
+| Bench test: pin/LED and LCD outputs | tested | fake board only; no such device on the test board |
 | Board auto-detect | verified | Linux, `/dev/ttyUSB0` found by USB id; FTDI/CH340 ids are shared by Nano/Uno/Mega, so the type comes from the firmware |
 | `.mfproj` unedited round-trip | tested | byte-identical for the ToLiss fixture |
 | `.mfproj` edited items | tested | only edited fields change; **not yet opened in Windows MobiFlight** |
