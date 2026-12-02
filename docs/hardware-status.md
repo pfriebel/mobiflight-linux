@@ -27,6 +27,7 @@ real files or fakes only; **inferred** = written from documentation or guesswork
 | `.mfproj` unedited round-trip | tested | byte-identical for the ToLiss fixture |
 | `.mfproj` edited items | tested | only edited fields change; **not yet opened in Windows MobiFlight** |
 | `.mfproj` for new items (`add-*`) | inferred | field names for LED / LCD / interpolation only checked against fixtures |
+| GUI Inputs page: button → command | verified | Board configured and project made on Linux (Nano `SN-F4D-8FB`), then moved to the Windows sim PC: MobiFlight Connector saw the board as a native MobiFlight board, opened the mfx `.mfproj` and associated it with the board, and passed the button's command to X-Plane. Dataref (Set dataref / Toggle) actions are only checked on Linux so far |
 | `.mcc` import (X-Plane) | tested | ZIBO MCP/EFIS/overhead fixtures |
 | Running on Linux | partly | builds, tests pass, GUI runs, board read/write + input test work; needs the `dialout` group |
 
@@ -39,3 +40,6 @@ real files or fakes only; **inferred** = written from documentation or guesswork
 1. Edit a real project here (toggle an item, add one with `add-output`), then open it in
    MobiFlight Connector and run it against X-Plane.
 2. Save it in MobiFlight, bring it back, and confirm `mfx validate` still reads it.
+3. Done for a button command (see the table). Still to try: a *Set dataref* action, and a
+   project with several boards.
+4. Wipe and reflash a board: does it keep its serial? If not, use **Move to this board**.

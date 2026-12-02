@@ -145,6 +145,148 @@ pub fn input_item(name: &str, controller: &str, key: &str, encoder: bool, action
     })
 }
 
+// ---- assigning X-Plane actions to a board's controls ----
+//
+// MobiFlight recognises a board by the serial number in `Controller`; the name part is only
+// shown. So items are matched to boards by serial, and renaming a board keeps them.
+
+/// Controller id as MobiFlight writes it: `"<board name>/ <serial>"`.
+pub fn controller_id(board_name: &str, serial: &str) -> String {
+    format!("{board_name}/ {serial}")
+}
+
+/// The serial part of a controller id.
+pub fn serial_of(controller: &str) -> &str {
+    controller.rsplit_once("/ ").map_or(controller, |(_, s)| s)
+}
+
+/// The board name part of a controller id.
+pub fn board_name_of(controller: &str) -> &str {
+    controller.rsplit_once("/ ").map_or("", |(n, _)| n)
+}
+
+/// Items that belong to the board with this serial.
+pub fn items_for_board<'a>(project: &'a Project, serial: &'a str) -> impl Iterator<Item = (usize, &'a Item)> + 'a {
+    project
+        .items
+        .iter()
+        .enumerate()
+        .filter(move |(_, it)| serial_of(&it.controller) == serial)
+}
+
+fn button_input(it: &Item) -> Option<&Input> {
+    match &it.kind {
+        ItemKind::Input(i) if i.kind == InputKind::Button && !i.key.contains(':') => Some(i),
+        _ => None,
+    }
+}
+
+/// The item for button `device` on the board with this serial.
+pub fn find_button(project: &Project, serial: &str, device: &str) -> Option<usize> {
+    items_for_board(project, serial)
+        .find(|(_, it)| button_input(it).is_some_and(|i| i.key == device))
+        .map(|(i, _)| i)
+}
+
+/// Button events mfx edits (MobiFlight also has onHold, onLongRelease, onRepeat).
+pub const BUTTON_EVENTS: [&str; 2] = ["onPress", "onRelease"];
+
+/// Sets (`Some`) or clears (`None`) what one button event does. Creates the item when
+/// needed (named after the control) and removes it when no event is left. The board name
+/// in the item's controller id is brought up to date.
+pub fn set_button_event(
+    project: &mut Project,
+    board_name: &str,
+    serial: &str,
+    device: &str,
+    event: &str,
+    action: Option<Action>,
+) {
+    let idx = match (find_button(project, serial, device), &action) {
+        (Some(i), _) => i,
+        (None, None) => return,
+        (None, Some(_)) => {
+            project.items.push(Item {
+                guid: new_guid(),
+                name: device.to_string(),
+                active: true,
+                controller: controller_id(board_name, serial),
+                kind: ItemKind::Input(Input {
+                    key: device.to_string(),
+                    kind: InputKind::Button,
+                    actions: BTreeMap::new(),
+                }),
+                preconditions: vec![],
+                config_refs: vec![],
+                file: 0,
+                origin: None,
+            });
+            project.items.len() - 1
+        }
+    };
+    let item = &mut project.items[idx];
+    item.controller = controller_id(board_name, serial);
+    let ItemKind::Input(input) = &mut item.kind else { return };
+    match action {
+        Some(a) => {
+            input.actions.insert(event.to_string(), a);
+        }
+        None => {
+            input.actions.remove(event);
+        }
+    }
+    if input.actions.is_empty() {
+        project.items.remove(idx);
+    }
+}
+
+/// Points an item at another control of the same board (after a rename in the layout).
+pub fn reassign(project: &mut Project, idx: usize, device: &str) {
+    if let Some(ItemKind::Input(i)) = project.items.get_mut(idx).map(|it| &mut it.kind) {
+        i.key = device.to_string();
+    }
+}
+
+/// Moves every item of the board `from_serial` to another board (for example after the
+/// board got a new serial number). Returns how many moved.
+pub fn move_board_items(project: &mut Project, from_serial: &str, board_name: &str, serial: &str) -> usize {
+    let mut n = 0;
+    for it in &mut project.items {
+        if serial_of(&it.controller) == from_serial {
+            it.controller = controller_id(board_name, serial);
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Problems with an action that would stop it working in MobiFlight, if any.
+pub fn check_action(a: &Action) -> Option<String> {
+    if a.path.trim().is_empty() {
+        return Some(
+            if a.command {
+                "enter a command"
+            } else {
+                "enter a dataref"
+            }
+            .into(),
+        );
+    }
+    if a.path.contains(char::is_whitespace) {
+        return Some("X-Plane paths have no spaces".into());
+    }
+    if !a.command {
+        let vars: crate::config::expr::Vars = [('$', crate::config::expr::Value::Num(0.0))].into();
+        if a.expression.trim().is_empty() {
+            return Some("enter the value to set".into());
+        }
+        if let Err(e) = crate::config::expr::eval(&a.expression, &vars) {
+            return Some(format!("value: {e:#}"));
+        }
+    }
+    None
+}
+
 pub fn remove_by_name(project: &mut Project, name: &str) -> usize {
     let before = project.items.len();
     project.items.retain(|i| i.name != name);
@@ -167,6 +309,101 @@ mod tests {
         assert!(back.warnings.is_empty(), "{:?}", back.warnings);
         assert_eq!(back.project.items.len(), 2);
         assert_eq!(back.project.items[0].controller, "Board/ SN-1");
+    }
+
+    fn cmd(path: &str) -> Action {
+        Action {
+            command: true,
+            path: path.into(),
+            expression: "$".into(),
+        }
+    }
+
+    fn actions(p: &Project, i: usize) -> Vec<(String, String)> {
+        match &p.items[i].kind {
+            ItemKind::Input(inp) => inp.actions.iter().map(|(e, a)| (e.clone(), a.path.clone())).collect(),
+            _ => panic!("not an input"),
+        }
+    }
+
+    #[test]
+    fn button_events_create_update_and_remove_items() {
+        let mut p = Project::new("A320");
+        set_button_event(&mut p, "Radios", "SN-1", "btnAp", "onPress", Some(cmd("sim/ap")));
+        assert_eq!(p.items.len(), 1);
+        assert_eq!(p.items[0].name, "btnAp");
+        assert_eq!(p.items[0].controller, "Radios/ SN-1");
+        set_button_event(&mut p, "Radios", "SN-1", "btnAp", "onRelease", Some(cmd("sim/b")));
+        assert_eq!(
+            actions(&p, 0),
+            [
+                ("onPress".into(), "sim/ap".into()),
+                ("onRelease".into(), "sim/b".into())
+            ]
+        );
+        // Same button name on another board is another item.
+        set_button_event(&mut p, "Engines", "SN-2", "btnAp", "onPress", Some(cmd("sim/x")));
+        assert_eq!(p.items.len(), 2);
+        // Renamed board: matched by serial, name updated.
+        set_button_event(&mut p, "Radio panel", "SN-1", "btnAp", "onPress", Some(cmd("sim/ap2")));
+        assert_eq!(p.items.len(), 2);
+        assert_eq!(p.items[0].controller, "Radio panel/ SN-1");
+        // Clearing every event removes the item; clearing a missing one does nothing.
+        set_button_event(&mut p, "Radio panel", "SN-1", "btnAp", "onPress", None);
+        set_button_event(&mut p, "Radio panel", "SN-1", "btnAp", "onRelease", None);
+        set_button_event(&mut p, "Radio panel", "SN-1", "nope", "onPress", None);
+        assert_eq!(p.items.len(), 1);
+        assert_eq!(serial_of(&p.items[0].controller), "SN-2");
+    }
+
+    #[test]
+    fn reassign_and_move_between_boards() {
+        let mut p = Project::new("A320");
+        set_button_event(&mut p, "Radios", "SN-1", "old", "onPress", Some(cmd("sim/a")));
+        reassign(&mut p, 0, "new");
+        assert_eq!(find_button(&p, "SN-1", "new"), Some(0));
+        assert_eq!(move_board_items(&mut p, "SN-1", "Radios", "SN-9"), 1);
+        assert_eq!(find_button(&p, "SN-9", "new"), Some(0));
+        assert_eq!(board_name_of(&p.items[0].controller), "Radios");
+    }
+
+    #[test]
+    fn new_button_item_looks_like_mobiflights_own() {
+        let mut p = Project::new("A320");
+        set_button_event(&mut p, "Radios", "SN-1", "Battery", "onPress", Some(cmd("sim/a")));
+        let ours = &p.to_mfproj()["ConfigFiles"][0]["ConfigItems"][0];
+        let text = std::fs::read_to_string("tests/fixtures/toliss_mini_ovh.mfproj").unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+        let theirs = fixture["ConfigFiles"][0]["ConfigItems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["Name"] == "Battery 1")
+            .unwrap();
+        let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(ours), keys(theirs));
+        assert_eq!(keys(&ours["button"]), keys(&theirs["button"]));
+        assert_eq!(
+            ours["button"]["onPress"],
+            serde_json::json!({
+                "InputType": "Command", "Path": "sim/a", "Expression": "$", "Type": "XplaneInputAction"
+            })
+        );
+    }
+
+    #[test]
+    fn action_checks() {
+        assert!(check_action(&cmd("sim/a")).is_none());
+        assert!(check_action(&cmd("")).is_some());
+        assert!(check_action(&cmd("sim/a b")).is_some());
+        let set = |e: &str| Action {
+            command: false,
+            path: "sim/x".into(),
+            expression: e.into(),
+        };
+        assert!(check_action(&set("1-$")).is_none());
+        assert!(check_action(&set("1-")).is_some());
+        assert!(check_action(&set("")).is_some());
     }
 
     #[test]

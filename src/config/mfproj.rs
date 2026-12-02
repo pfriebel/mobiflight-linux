@@ -383,9 +383,8 @@ fn item_json(it: &Item) -> Json {
                 }
                 json!({
                     container: node,
+                    // MobiFlight writes DeviceType/DeviceName only for outputs.
                     "Device": {"Type": dev_type, "Name": dev_name},
-                    "DeviceType": dev_type,
-                    "DeviceName": dev_name,
                     "Type": "InputConfigItem",
                 })
             }
@@ -393,6 +392,10 @@ fn item_json(it: &Item) -> Json {
     obj["GUID"] = json!(it.guid);
     obj["Active"] = json!(it.active);
     obj["Name"] = json!(it.name);
+    // Same key order as MobiFlight: ..., GUID, Active, Name, Type, Controller.
+    if let Some(t) = obj.as_object_mut().and_then(|o| o.shift_remove("Type")) {
+        obj["Type"] = t;
+    }
     obj["Controller"] = controller_json(&it.controller);
     obj["Preconditions"] = it
         .preconditions
@@ -447,7 +450,18 @@ fn export_item(it: &Item) -> Json {
     let generated = item_json(it);
     match &it.origin {
         Some(o) => merge(&o.raw, &o.baseline, &generated),
-        None => generated,
+        // New items look like MobiFlight's own: no empty lists.
+        None => {
+            let mut g = generated;
+            if let Some(obj) = g.as_object_mut() {
+                for k in ["Preconditions", "ConfigRefs"] {
+                    if obj.get(k).and_then(Json::as_array).is_some_and(Vec::is_empty) {
+                        obj.shift_remove(k);
+                    }
+                }
+            }
+            g
+        }
     }
 }
 
@@ -456,12 +470,13 @@ impl Project {
     /// outside the edited fields exactly as it was.
     pub fn to_mfproj(&self) -> Json {
         let mut root = self.source.clone().unwrap_or_else(|| {
+            // Same key order as MobiFlight writes.
             serde_json::json!({
                 "Name": self.name,
+                "ConfigFiles": [],
                 "Sim": "xplane",
                 "Aircraft": [],
                 "Features": {"FSUIPC": false, "ProSim": false},
-                "ConfigFiles": [],
                 "_version": "0.10"
             })
         });

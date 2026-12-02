@@ -47,8 +47,17 @@ Add yourself to the serial group, then log out and back in:
   writing. Along the bottom: open and save `.mfmc` files (the format MobiFlight Connector
   uses), start a new layout, **Write to board** (stores the layout and reads it back to
   verify it) and **Update firmware…**.
-- **Inputs** / **Outputs**: connect to the board, watch button and encoder events, light
-  outputs and show `88888888` on 7-segment displays. It uses the layout stored on the board.
+- **Inputs**: say what each button does in X-Plane and save it as a MobiFlight project
+  (`.mfproj`) to open in MobiFlight Connector on Windows. **New…** / **Open…** a project
+  (one project can hold all your boards, e.g. one per aircraft; the last one reopens at
+  start). Select a button, then for **On press** and **On release** choose *Run command*
+  (an X-Plane command such as `sim/autopilot/servos_toggle`) or *Set dataref* with a value
+  (`1`, `0`, or *Toggle* = `1-$`). Items are tied to the board's serial number, so the board
+  must have been read. Items whose control was renamed or removed are listed under **Not on
+  this board** to reassign or remove; items of other boards are kept. Connect to see which
+  row a pressed button is. Encoders come next.
+- **Outputs**: connect to the board, light outputs and show `88888888` on 7-segment
+  displays. It uses the layout stored on the board.
 - **Update firmware…**: pick the MobiFlight Connector version your Windows PC runs (typed, or chosen
   from the downloaded versions or the list on GitHub, betas included), download it, and flash
   the firmware that version expects, so Connector won't ask to update the board. **Wipe the

@@ -16,6 +16,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod assign;
+pub use assign::{InputRow, InputView, ProjectDoc, ProjectReplace};
+
 /// Hardware and filesystem side effects, so the state can be tested without a board.
 pub trait Ops: Send + Sync + 'static {
     fn discover(&self) -> Vec<PortCandidate>;
@@ -31,6 +34,18 @@ pub trait Ops: Send + Sync + 'static {
     /// Releases available on GitHub, newest first.
     fn list_releases(&self) -> Result<Vec<Release>>;
     fn connect(&self, port: &PortCandidate) -> Result<(Arc<dyn BoardApi>, Receiver<BoardEvent>)>;
+    /// The project file that was open last time, if remembered.
+    fn last_project(&self) -> Option<PathBuf>;
+    fn set_last_project(&self, path: &Path);
+}
+
+/// Where mfx remembers small settings (`$XDG_CONFIG_HOME/mfx` or `~/.config/mfx`).
+fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|d| d.join("mfx"))
 }
 
 /// The real thing.
@@ -71,13 +86,23 @@ impl Ops for Hardware {
         let b: Arc<dyn BoardApi> = Board::connect(&port.port, port.board.as_ref(), 0, tx)?;
         Ok((b, rx))
     }
+    fn last_project(&self) -> Option<PathBuf> {
+        let text = std::fs::read_to_string(config_dir()?.join("last-project")).ok()?;
+        Some(PathBuf::from(text.trim())).filter(|p| p.is_file())
+    }
+    fn set_last_project(&self, path: &Path) {
+        if let Some(dir) = config_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("last-project"), path.to_string_lossy().as_bytes());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     /// Pick a board and edit its layout.
     Setup,
-    /// Live test of the board's buttons and encoders.
+    /// What the board's buttons do in X-Plane (saved in the MobiFlight project).
     Inputs,
     /// Live test of the board's LEDs and displays.
     Outputs,
@@ -153,6 +178,8 @@ pub enum Confirm {
         port: String,
         reset: bool,
     },
+    /// The project has unsaved changes and would be replaced.
+    DiscardProject(ProjectReplace),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +263,10 @@ pub struct App {
     pub downloaded: Vec<String>,
     /// Releases on GitHub, once looked up.
     pub github: Option<Vec<Release>>,
+    /// The MobiFlight project the Inputs page assigns to.
+    pub project: Option<ProjectDoc>,
+    /// Control selected on the Inputs page (device name).
+    pub input: Option<String>,
     /// Firmware version per (release, board family), read from the downloaded release.
     firmware_versions: BTreeMap<(String, String), Option<String>>,
     last_scan: Option<Instant>,
@@ -278,6 +309,8 @@ impl App {
             },
             downloaded: vec![],
             github: None,
+            project: None,
+            input: None,
             firmware_versions: BTreeMap::new(),
             last_scan: None,
             resume_live: false,
@@ -292,6 +325,9 @@ impl App {
             .first()
             .cloned()
             .unwrap_or_else(|| flash::DEFAULT_RELEASE.to_string());
+        if let Some(p) = app.ops.last_project() {
+            app.do_replace_project(ProjectReplace::Open(p));
+        }
         app.scan();
         if let Some(p) = app.ports.iter().find(|p| p.board.is_some()).map(|p| p.port.clone()) {
             app.select_port(&p);
@@ -493,6 +529,7 @@ impl App {
             Confirm::Discard(what) => self.do_replace(what),
             Confirm::Write(port) => self.do_write(port),
             Confirm::Flash { port, reset } => self.do_flash(port, reset),
+            Confirm::DiscardProject(what) => self.do_replace_project(what),
         }
     }
 
@@ -1007,6 +1044,7 @@ mod tests {
         unplugged: Mutex<bool>,
         /// The next this many reads fail (a board still booting).
         fail_reads: Mutex<u32>,
+        last_project: Mutex<Option<PathBuf>>,
     }
 
     impl Ops for Fake {
@@ -1068,6 +1106,12 @@ mod tests {
                 sent: self.sent.clone(),
             };
             Ok((Arc::new(b), rx))
+        }
+        fn last_project(&self) -> Option<PathBuf> {
+            self.last_project.lock().unwrap().clone()
+        }
+        fn set_last_project(&self, path: &Path) {
+            *self.last_project.lock().unwrap() = Some(path.to_path_buf());
         }
     }
 
@@ -1444,5 +1488,124 @@ mod tests {
         app.wait();
         app.wait();
         assert!(app.live.is_some(), "the test connection is back after the write");
+    }
+
+    // ---- Inputs page: project and assignments ----
+
+    fn press(path: &str) -> crate::config::Action {
+        crate::config::Action {
+            command: true,
+            path: path.into(),
+            expression: "$".into(),
+        }
+    }
+
+    fn temp_project() -> PathBuf {
+        std::env::temp_dir().join(format!("mfx-test-{}.mfproj", crate::config::author::new_guid()))
+    }
+
+    fn row<'a>(v: &'a InputView, name: &str) -> &'a InputRow {
+        v.rows.iter().find(|r| r.device == name).unwrap()
+    }
+
+    #[test]
+    fn inputs_need_a_project_and_a_read_board() {
+        let (mut app, _) = app();
+        assert!(app.input_view().is_none(), "no project");
+        app.new_project("A320");
+        let v = app.input_view().unwrap();
+        assert_eq!((v.board_name.as_str(), v.serial.as_str()), ("adf", "SN-1"));
+        // Buttons and encoders of the board, nothing assigned yet.
+        assert_eq!(row(&v, "xrf").kind, Kind::Button);
+        assert_eq!(row(&v, "encVOR2").kind, Kind::Encoder);
+        assert!(v.rows.iter().all(|r| r.on_board && r.item.is_none()));
+        assert!(!v.rows.iter().any(|r| r.device == "VOR2"), "outputs aren't inputs");
+
+        app.port_state
+            .insert("/dev/ttyUSB0".into(), PortState::Failed("blank".into()));
+        assert!(app.input_view().is_none(), "no serial number to match items by");
+    }
+
+    #[test]
+    fn assign_save_and_reopen() {
+        let (mut app, fake) = app();
+        app.new_project("A320");
+        app.set_button_event("xrf", "onPress", Some(press("sim/autopilot/servos_toggle")));
+        assert!(app.project.as_ref().unwrap().dirty());
+        let item = row(&app.input_view().unwrap(), "xrf").item.unwrap();
+        app.rename_item(item, "AP arm");
+
+        let path = temp_project();
+        app.save_project(&path);
+        assert!(!app.project.as_ref().unwrap().dirty());
+        assert_eq!(fake.last_project.lock().unwrap().as_deref(), Some(path.as_path()));
+
+        // A fresh start reopens it.
+        let mut again = App::new(fake.clone(), Arc::new(|| {}));
+        again.wait();
+        let v = again.input_view().unwrap();
+        let it = &again.project.as_ref().unwrap().project.items[row(&v, "xrf").item.unwrap()];
+        assert_eq!(it.name, "AP arm");
+        assert_eq!(it.controller, "adf/ SN-1");
+        let crate::config::ItemKind::Input(input) = &it.kind else {
+            panic!()
+        };
+        assert_eq!(input.actions["onPress"].path, "sim/autopilot/servos_toggle");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn unsaved_project_asks_before_being_replaced() {
+        let (mut app, _) = app();
+        app.new_project("A320");
+        app.set_button_event("xrf", "onPress", Some(press("sim/a")));
+        app.new_project("B737");
+        assert!(matches!(app.confirm, Some(Confirm::DiscardProject(_))));
+        app.answer(false);
+        assert_eq!(app.project.as_ref().unwrap().project.name, "A320");
+        app.new_project("B737");
+        app.answer(true);
+        assert_eq!(app.project.as_ref().unwrap().project.name, "B737");
+    }
+
+    #[test]
+    fn renamed_control_leaves_an_orphan_to_reassign() {
+        let (mut app, _) = app();
+        app.new_project("A320");
+        app.set_button_event("xrf", "onPress", Some(press("sim/a")));
+        let i = app
+            .doc
+            .as_ref()
+            .unwrap()
+            .cfg
+            .devices
+            .iter()
+            .position(|d| d.name() == "xrf")
+            .unwrap();
+        if let ConfigDevice::Button { name, .. } = &mut app.doc.as_mut().unwrap().cfg.devices[i] {
+            *name = "btnAp".into();
+        }
+        let v = app.input_view().unwrap();
+        assert_eq!(v.orphans.len(), 1);
+        assert!(!row(&v, "btnAp").on_board, "renamed but not written yet");
+        app.reassign_item(v.orphans[0], "btnAp");
+        let v = app.input_view().unwrap();
+        assert!(v.orphans.is_empty());
+        assert!(row(&v, "btnAp").item.is_some());
+    }
+
+    #[test]
+    fn other_boards_items_are_kept_and_can_be_moved_here() {
+        let (mut app, _) = app();
+        app.new_project("A320");
+        let p = &mut app.project.as_mut().unwrap().project;
+        crate::config::author::set_button_event(p, "Old", "SN-OLD", "xrf", "onPress", Some(press("sim/a")));
+        let v = app.input_view().unwrap();
+        assert_eq!(v.other_boards, [("SN-OLD".to_string(), "Old".to_string(), 1)]);
+        assert!(row(&v, "xrf").item.is_none());
+        app.move_board_items_here("SN-OLD");
+        let v = app.input_view().unwrap();
+        assert!(v.other_boards.is_empty());
+        assert!(row(&v, "xrf").item.is_some());
     }
 }

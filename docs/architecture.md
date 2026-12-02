@@ -53,15 +53,27 @@ without losing anything mfx doesn't model.
 `.mcc` has no such origin. Converting one produces a fresh `.mfproj`, and its unsupported
 items are dropped with a warning.
 
-## Board GUI
-`mfx gui` (the default with no arguments) is for board work only. Projects are edited in
-MobiFlight Connector on Windows. `App::tick` runs every frame: it collects finished
+## GUI
+`mfx gui` (the default with no arguments) configures boards (Board Setup, Outputs test,
+firmware) and assigns X-Plane actions to buttons (Inputs page). `App::tick` runs every frame: it collects finished
 jobs, live events and hotplug changes (a port rescan every 2 s). A newly plugged port
 with a known board USB id is read in the background after 1.5 s (time to boot, and for udev
 to set permissions), up to 3 tries; this only updates the board's identity and stored layout,
 never the layout being edited. Other serial devices are only read when clicked. Every job opens the
 serial port itself, so starting one drops the live test connection first. The live test
 shows the layout stored on the board, not the edited one.
+
+### Inputs page (project assignments)
+`state/assign.rs` holds one `ProjectDoc` (a `config::Project` plus its file) for all boards.
+Edits go through `config::author` (`set_button_event`, `reassign`, `move_board_items`), so
+they stay plain library functions. MobiFlight identifies a board by the serial in
+`Controller`, so items are matched by serial and the name part is refreshed on edit.
+`App::input_view` lists the selected board's buttons and encoders (from the edited layout
+when it belongs to that board, so unwritten controls can be assigned), the board's items
+whose control is gone (orphans), and the other boards in the project. New items are
+written the way MobiFlight writes them (no empty lists, inputs without
+`DeviceType`/`DeviceName`, same key order), checked against the ToLiss fixture. The last
+saved or opened project path is kept in `$XDG_CONFIG_HOME/mfx/last-project`.
 
 ## Testing
 Unit tests sit in each module. Board code is tested with in-memory serial streams, bench

@@ -9,8 +9,9 @@ pub mod state;
 use crate::board::device::Kind;
 use crate::board::edit::{self, NewKind, ENCODER_TYPES, LED_MODEL_MAX72XX};
 use crate::board::mfmc::ConfigDevice;
+use crate::config::{self, author, ItemKind};
 use eframe::egui::{self, Color32, RichText};
-use state::{App, Confirm, DeviceTest, Level, Live, Page, PortState, Replace};
+use state::{App, Confirm, DeviceTest, InputView, Level, Live, Page, PortState, ProjectReplace, Replace};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,7 +68,23 @@ enum Action {
     Fetch,
     LoadReleases,
     Answer(bool),
-    ClearEvents,
+    // ---- Inputs page ----
+    NewProjectDialog,
+    OpenProjectDialog,
+    SaveProjectDialog {
+        ask: bool,
+    },
+    SelectInput(String),
+    /// Set (`Some`) or clear what a button event does in X-Plane.
+    SetEvent {
+        device: String,
+        event: String,
+        action: Option<config::Action>,
+    },
+    RenameItem(usize, String),
+    ReassignItem(usize, String),
+    RemoveItem(usize),
+    MoveItemsHere(String),
 }
 
 impl eframe::App for Gui {
@@ -127,7 +144,7 @@ fn apply(app: &mut App, a: Action) {
                 }
             };
             if let Some(p) = path {
-                app.save(&with_mfmc(p));
+                app.save(&with_ext(p, "mfmc"));
             }
         }
         Action::Add(k) => app.add_device(k),
@@ -144,19 +161,50 @@ fn apply(app: &mut App, a: Action) {
         Action::Fetch => app.fetch_firmware(),
         Action::LoadReleases => app.load_releases(),
         Action::Answer(y) => app.answer(y),
-        Action::ClearEvents => {
-            if let Some(l) = &mut app.live {
-                l.events.clear();
+        Action::NewProjectDialog => {
+            if let Some(p) = mfproj_dialog().set_file_name("My aircraft.mfproj").save_file() {
+                app.new_project_at(&with_ext(p, "mfproj"));
             }
         }
+        Action::OpenProjectDialog => {
+            let dialog = rfd::FileDialog::new()
+                .add_filter("MobiFlight project", &["mfproj"])
+                .add_filter("Old MobiFlight config", &["mcc"]);
+            if let Some(p) = dialog.pick_file() {
+                app.open_project(&p);
+            }
+        }
+        Action::SaveProjectDialog { ask } => {
+            let current = app.project.as_ref().and_then(|d| d.file.clone());
+            let path = match current {
+                Some(p) if !ask => Some(p),
+                _ => {
+                    let name = app.project.as_ref().map(|d| d.project.name.clone()).unwrap_or_default();
+                    mfproj_dialog().set_file_name(format!("{name}.mfproj")).save_file()
+                }
+            };
+            if let Some(p) = path {
+                app.save_project(&with_ext(p, "mfproj"));
+            }
+        }
+        Action::SelectInput(d) => app.input = Some(d),
+        Action::SetEvent { device, event, action } => app.set_button_event(&device, &event, action),
+        Action::RenameItem(i, n) => app.rename_item(i, &n),
+        Action::ReassignItem(i, d) => app.reassign_item(i, &d),
+        Action::RemoveItem(i) => app.remove_item(i),
+        Action::MoveItemsHere(s) => app.move_board_items_here(&s),
     }
 }
 
-fn with_mfmc(p: PathBuf) -> PathBuf {
+fn mfproj_dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter("MobiFlight project", &["mfproj"])
+}
+
+fn with_ext(p: PathBuf, ext: &str) -> PathBuf {
     if p.extension().is_some() {
         p
     } else {
-        p.with_extension("mfmc")
+        p.with_extension(ext)
     }
 }
 
@@ -1001,60 +1049,430 @@ fn live_header(ui: &mut egui::Ui, app: &App, actions: &mut Vec<Action>, what: &s
     true
 }
 
+/// Inputs: what the selected board's buttons do in X-Plane, saved in the project.
 fn inputs_page(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
-    if !live_header(ui, app, actions, "see its buttons and encoders react") {
+    project_bar(ui, app, actions);
+    ui.separator();
+    if app.project.is_none() {
+        ui.add_space(8.0);
+        ui.label(
+            "A MobiFlight project (.mfproj) says what each control does in X-Plane. \
+             One project can hold all your boards, for example one per aircraft.",
+        );
+        ui.label(RichText::new("Start a new project or open one above.").weak());
         return;
     }
-    let Some(live) = &app.live else { return };
-    let info = live.board.info();
+    let Some(view) = app.input_view() else {
+        ui.add_space(8.0);
+        ui.label("Select a board above that runs MobiFlight firmware.");
+        ui.label(
+            RichText::new("MobiFlight recognises boards by their serial number, so the board has to be read first.")
+                .weak(),
+        );
+        return;
+    };
+    // Activity dots only mean something for a test connection to this board.
+    let live = app
+        .live
+        .as_ref()
+        .filter(|l| app.port.as_deref() == Some(l.port.as_str()));
+    ui.horizontal(|ui| {
+        ui.label("Board");
+        ui.strong(&view.board_name);
+        ui.label(RichText::new(&view.serial).weak())
+            .on_hover_text("MobiFlight finds the board by this serial number");
+        if live.is_none() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can = app.busy.is_none() && app.selected_info().is_some();
+                if ui
+                    .add_enabled(can, egui::Button::new("Connect"))
+                    .on_hover_text("then press a button on the board to see which row it is")
+                    .clicked()
+                {
+                    actions.push(Action::Connect);
+                }
+                ui.label(RichText::new("Connect to see which button you press").weak());
+            });
+        }
+    });
+    ui.add_space(4.0);
+    let project = &app.project.as_ref().expect("checked above").project;
+    let selected = app.input.clone();
+
     ui.columns(2, |cols| {
         let ui = &mut cols[0];
-        ui.strong("Inputs on the board");
-        egui::ScrollArea::vertical().id_salt("live_inputs").show(ui, |ui| {
-            egui::Grid::new("live_in").striped(true).num_columns(3).show(ui, |ui| {
-                let mut any = false;
-                for d in info.devices.iter().filter(|d| is_input(d.kind)) {
-                    any = true;
-                    let age = live.activity.get(&d.name).map(|t| t.elapsed().as_secs_f32());
-                    let a = age.map_or(0.0, |s| (1.0 - s / 1.5).max(0.0));
-                    let (dot, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                    let lit = Color32::from_rgb(60, 200, 90);
-                    let color = if a > 0.0 {
-                        lit.gamma_multiply(0.3 + 0.7 * a)
-                    } else {
-                        ui.visuals().widgets.inactive.bg_fill
-                    };
-                    ui.painter().circle_filled(dot.center(), 6.0, color);
-                    ui.label(&d.name);
-                    ui.label(RichText::new(format!("{:?}", d.kind).to_lowercase()).weak());
-                    ui.end_row();
-                }
-                if !any {
-                    ui.label(RichText::new("No inputs stored on this board.").weak());
-                    ui.end_row();
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(ui.available_height() - 8.0);
+            egui::ScrollArea::vertical().id_salt("input_rows").show(ui, |ui| {
+                input_list(ui, &view, project, live, selected.as_deref(), actions);
+            });
+        });
+        let ui = &mut cols[1];
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(ui.available_height() - 8.0);
+            egui::ScrollArea::vertical().id_salt("input_editor").show(ui, |ui| {
+                match view
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.device.as_str()) == selected.as_deref())
+                {
+                    Some(r) if r.kind == Kind::Button => button_editor(ui, r, project, actions),
+                    Some(_) => {
+                        ui.label(RichText::new("Encoders come in the next step.").weak());
+                    }
+                    None => {
+                        ui.label(RichText::new("Select a button on the left to say what it does in X-Plane.").weak());
+                    }
                 }
             });
         });
+    });
+}
 
-        let ui = &mut cols[1];
-        ui.horizontal(|ui| {
-            ui.strong("Events");
-            if ui.small_button("clear").clicked() {
-                actions.push(Action::ClearEvents);
+/// Project name and file, with New / Open / Save.
+fn project_bar(ui: &mut egui::Ui, app: &App, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Project").size(16.0));
+        match &app.project {
+            Some(d) => {
+                ui.strong(RichText::new(&d.project.name).size(16.0));
+                match &d.file {
+                    // Only the file name here; the whole path on hover.
+                    Some(f) => ui
+                        .label(RichText::new(f.file_name().unwrap_or_default().to_string_lossy()).weak())
+                        .on_hover_text(f.display().to_string()),
+                    None => ui.label(RichText::new("not saved yet").weak()),
+                };
+                if d.dirty() {
+                    ui.colored_label(ui.visuals().warn_fg_color, "unsaved changes");
+                }
+            }
+            None => {
+                ui.label(RichText::new("none open").weak());
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let has = app.project.is_some();
+            if ui.add_enabled(has, egui::Button::new("Save as…")).clicked() {
+                actions.push(Action::SaveProjectDialog { ask: true });
+            }
+            if ui
+                .add_enabled(has, egui::Button::new("Save"))
+                .on_hover_text("copy the .mfproj to the Windows PC and open it in MobiFlight Connector")
+                .clicked()
+            {
+                actions.push(Action::SaveProjectDialog { ask: false });
+            }
+            if ui.button("Open…").clicked() {
+                actions.push(Action::OpenProjectDialog);
+            }
+            if ui
+                .button("New…")
+                .on_hover_text("choose where to save the new project")
+                .clicked()
+            {
+                actions.push(Action::NewProjectDialog);
             }
         });
-        egui::ScrollArea::vertical()
-            .id_salt("live_events")
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                if live.events.is_empty() {
-                    ui.label(RichText::new("Press a button or turn an encoder.").weak());
+    });
+}
+
+/// "press → sim/…, release: sim/x = 0"
+fn actions_summary(input: &config::Input) -> String {
+    let mut parts = vec![];
+    for (event, a) in &input.actions {
+        let ev = event.strip_prefix("on").unwrap_or(event).to_lowercase();
+        if a.command {
+            parts.push(format!("{ev}: {}", a.path));
+        } else {
+            parts.push(format!("{ev}: {} = {}", a.path, a.expression));
+        }
+    }
+    parts.join(", ")
+}
+
+fn item_input(project: &config::Project, idx: Option<usize>) -> Option<(&config::Item, &config::Input)> {
+    let it = project.items.get(idx?)?;
+    match &it.kind {
+        ItemKind::Input(i) => Some((it, i)),
+        _ => None,
+    }
+}
+
+/// The board's buttons and encoders, then items that lost their control, then other boards.
+fn input_list(
+    ui: &mut egui::Ui,
+    view: &InputView,
+    project: &config::Project,
+    live: Option<&Live>,
+    selected: Option<&str>,
+    actions: &mut Vec<Action>,
+) {
+    // Rows rather than a grid, so a long summary is cut off instead of widening the column.
+    const NAME_WIDTH: f32 = 130.0;
+    ui.horizontal(|ui| {
+        ui.add_space(18.0);
+        ui.add_sized([NAME_WIDTH, 18.0], egui::Label::new(RichText::new("Control").strong()));
+        ui.strong("Does in X-Plane");
+    });
+    for r in &view.rows {
+        ui.horizontal(|ui| {
+            let age = live
+                .and_then(|l| l.activity.get(&r.device))
+                .map(|t| t.elapsed().as_secs_f32());
+            let a = age.map_or(0.0, |s| (1.0 - s / 1.5).max(0.0));
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+            if a > 0.0 {
+                ui.painter().circle_filled(
+                    dot.center(),
+                    6.0,
+                    Color32::from_rgb(40, 180, 70).gamma_multiply(0.3 + 0.7 * a),
+                );
+            }
+            let button = r.kind == Kind::Button;
+            let name = if button {
+                RichText::new(&r.device)
+            } else {
+                RichText::new(&r.device).weak()
+            };
+            let sel = selected == Some(r.device.as_str());
+            if ui
+                .add_sized([NAME_WIDTH, 20.0], egui::Button::selectable(sel, name))
+                .clicked()
+            {
+                actions.push(Action::SelectInput(r.device.clone()));
+            }
+            if !r.on_board {
+                ui.colored_label(ui.visuals().warn_fg_color, "not on the board yet")
+                    .on_hover_text("write the layout in Board Setup so MobiFlight finds it");
+            }
+            match item_input(project, r.item) {
+                Some((_, input)) => {
+                    let text = actions_summary(input);
+                    ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
                 }
-                for e in &live.events {
-                    ui.monospace(e);
+                None if button => {
+                    ui.label(RichText::new("not assigned").weak());
+                }
+                None => {
+                    ui.label(RichText::new("encoder: next step").weak());
+                }
+            }
+        });
+    }
+    if view.rows.is_empty() {
+        ui.label(RichText::new("This board has no buttons or encoders. Add them in Board Setup.").weak());
+    }
+
+    if !view.orphans.is_empty() {
+        ui.add_space(10.0);
+        egui::CollapsingHeader::new(format!("Not on this board ({})", view.orphans.len()))
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("These items name a control this board doesn't have (renamed or removed).")
+                        .weak()
+                        .small(),
+                );
+                let free: Vec<&str> = view
+                    .rows
+                    .iter()
+                    .filter(|r| r.kind == Kind::Button && r.item.is_none())
+                    .map(|r| r.device.as_str())
+                    .collect();
+                for &i in &view.orphans {
+                    let Some((it, input)) = item_input(project, Some(i)) else {
+                        continue;
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} ({})", it.name, input.key));
+                        ui.menu_button("Reassign to…", |ui| {
+                            if free.is_empty() {
+                                ui.label("no unassigned button");
+                            }
+                            for d in &free {
+                                if ui.button(*d).clicked() {
+                                    actions.push(Action::ReassignItem(i, d.to_string()));
+                                }
+                            }
+                        });
+                        if ui.small_button("Remove").clicked() {
+                            actions.push(Action::RemoveItem(i));
+                        }
+                        // Last, so a long summary is cut off rather than pushing the buttons away.
+                        let text = actions_summary(input);
+                        ui.add(egui::Label::new(RichText::new(&text).weak()).truncate())
+                            .on_hover_text(text);
+                    });
                 }
             });
+    }
+
+    if !view.other_boards.is_empty() {
+        ui.add_space(10.0);
+        ui.label(RichText::new("Also in this project").strong());
+        for (serial, name, n) in &view.other_boards {
+            ui.horizontal(|ui| {
+                ui.label(format!("'{name}' ({serial}): {n} items"));
+                if ui
+                    .small_button("Move to this board")
+                    .on_hover_text("for example when this board got a new serial number after a wipe")
+                    .clicked()
+                {
+                    actions.push(Action::MoveItemsHere(serial.clone()));
+                }
+            });
+        }
+    }
+}
+
+/// Item name plus one block per button event (press, release).
+fn button_editor(ui: &mut egui::Ui, row: &state::InputRow, project: &config::Project, actions: &mut Vec<Action>) {
+    let item = item_input(project, row.item);
+    ui.horizontal(|ui| {
+        ui.label("Button");
+        ui.strong(&row.device);
     });
+    ui.horizontal(|ui| {
+        ui.label("Item name");
+        match (row.item, item) {
+            (Some(i), Some((it, _))) => {
+                let mut name = it.name.clone();
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut name)
+                            .id_salt("item_name")
+                            .desired_width(220.0),
+                    )
+                    .on_hover_text("shown in MobiFlight Connector's list")
+                    .changed()
+                {
+                    actions.push(Action::RenameItem(i, name));
+                }
+            }
+            _ => {
+                ui.label(RichText::new("named after the button once something is assigned").weak());
+            }
+        }
+    });
+    for event in author::BUTTON_EVENTS {
+        ui.add_space(10.0);
+        let current = item.and_then(|(_, i)| i.actions.get(event));
+        event_editor(ui, &row.device, event, current, actions);
+    }
+}
+
+fn event_editor(
+    ui: &mut egui::Ui,
+    device: &str,
+    event: &str,
+    current: Option<&config::Action>,
+    actions: &mut Vec<Action>,
+) {
+    let title = match event {
+        "onPress" => "On press",
+        "onRelease" => "On release",
+        e => e,
+    };
+    let set = |action: Option<config::Action>| Action::SetEvent {
+        device: device.to_string(),
+        event: event.to_string(),
+        action,
+    };
+    ui.strong(title);
+    let mode = match current {
+        None => 0,
+        Some(a) if a.command => 1,
+        Some(_) => 2,
+    };
+    ui.horizontal(|ui| {
+        for (m, text) in [(0, "Nothing"), (1, "Run command"), (2, "Set dataref")] {
+            if ui.selectable_label(mode == m, text).clicked() && mode != m {
+                let path = current.map(|a| a.path.clone()).unwrap_or_default();
+                let action = match m {
+                    0 => None,
+                    1 => Some(config::Action {
+                        command: true,
+                        path,
+                        expression: "$".into(),
+                    }),
+                    _ => Some(config::Action {
+                        command: false,
+                        path,
+                        expression: if event == "onRelease" { "0" } else { "1" }.into(),
+                    }),
+                };
+                actions.push(set(action));
+            }
+        }
+    });
+    let Some(a) = current else { return };
+    egui::Grid::new(("event", event))
+        .num_columns(2)
+        .spacing([8.0, 6.0])
+        .show(ui, |ui| {
+            ui.label(if a.command { "Command" } else { "Dataref" });
+            let mut path = a.path.clone();
+            let hint = if a.command {
+                "sim/autopilot/servos_toggle"
+            } else {
+                "sim/cockpit2/switches/landing_lights_on"
+            };
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut path)
+                        .id_salt(("path", event))
+                        .hint_text(hint)
+                        .desired_width(320.0),
+                )
+                .changed()
+            {
+                actions.push(set(Some(config::Action { path, ..a.clone() })));
+            }
+            ui.end_row();
+            if !a.command {
+                ui.label("Value");
+                ui.horizontal(|ui| {
+                    let mut value = a.expression.clone();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut value)
+                                .id_salt(("value", event))
+                                .desired_width(80.0),
+                        )
+                        .on_hover_text("a number, or a MobiFlight expression where $ is the dataref's current value")
+                        .changed()
+                    {
+                        actions.push(set(Some(config::Action {
+                            expression: value,
+                            ..a.clone()
+                        })));
+                    }
+                    for (label, expr, tip) in [
+                        ("1", "1", "set it to 1 (on)"),
+                        ("0", "0", "set it to 0 (off)"),
+                        ("Toggle", "1-$", "1 when it is 0, 0 when it is 1"),
+                    ] {
+                        if ui
+                            .selectable_label(a.expression == expr, label)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            actions.push(set(Some(config::Action {
+                                expression: expr.into(),
+                                ..a.clone()
+                            })));
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    if let Some(problem) = author::check_action(a) {
+        ui.colored_label(ui.visuals().warn_fg_color, problem);
+    }
 }
 
 fn outputs_page(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
@@ -1291,6 +1709,18 @@ fn confirm_dialog(ctx: &egui::Context, app: &mut App, actions: &mut Vec<Action>)
         Confirm::Discard(_) => (
             "Discard changes?",
             "The layout you're editing has unsaved changes. Discard them?".to_string(),
+            "Discard",
+        ),
+        Confirm::DiscardProject(what) => (
+            "Discard project changes?",
+            format!(
+                "The project '{}' has unsaved changes. {} anyway and lose them?",
+                app.project.as_ref().map(|d| d.project.name.as_str()).unwrap_or(""),
+                match what {
+                    ProjectReplace::New { .. } => "Start a new project",
+                    ProjectReplace::Open(_) => "Open the other project",
+                }
+            ),
             "Discard",
         ),
         Confirm::Write(port) => {

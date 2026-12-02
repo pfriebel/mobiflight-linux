@@ -28,9 +28,12 @@ for flashing, `avrdude`.
   stored config), `mfmc` (`.mfmc` file format), `flash` (avrdude firmware install),
   `bench` (live I/O test). `mod.rs` holds the `Board` session and the `BoardApi` trait.
 - `src/config/`: `Project` model; `mfproj` (lossless import/export), `mcc` (legacy
-  import), `expr` (MobiFlight expressions), `author` (CLI item builders).
-- `src/ui/gui/`: board GUI (egui, `mfx gui`, the default). `state.rs` holds the logic behind
-  the `Ops` trait (tested with fakes); `mod.rs` only draws. Board-only: no project editing.
+  import), `expr` (MobiFlight expressions), `author` (item builders and the project edits
+  the GUI uses, e.g. `set_button_event`; items are matched to boards by serial).
+- `src/ui/gui/`: GUI (egui, `mfx gui`, the default). `state.rs` holds the logic behind
+  the `Ops` trait (tested with fakes), `state/assign.rs` the Inputs page (project + button
+  assignments); `mod.rs` only draws. Generated items must match what MobiFlight writes
+  (key set and order are tested against `tests/fixtures/`).
 - `src/ui/tui.rs`: terminal project editor.
 
 ## Rules
