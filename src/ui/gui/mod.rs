@@ -1,5 +1,8 @@
 //! Desktop GUI for configuring MobiFlight boards (`mfx gui`). The logic lives in
 //! [`state`]; this module only draws it and turns clicks into [`Action`]s.
+//!
+//! Layout: a page list on the left (board setup, input test, output test), the found
+//! boards along the top, and the selected page below them. Firmware opens in a window.
 
 pub mod state;
 
@@ -7,7 +10,7 @@ use crate::board::device::Kind;
 use crate::board::edit::{self, NewKind, ENCODER_TYPES, LED_MODEL_MAX72XX};
 use crate::board::mfmc::ConfigDevice;
 use eframe::egui::{self, Color32, RichText};
-use state::{App, Confirm, Level, PortState, Replace, Tab};
+use state::{App, Confirm, DeviceTest, Level, Live, Page, PortState, Replace};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,16 +19,17 @@ use std::time::Duration;
 pub fn run() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("mfx – MobiFlight boards")
+            .with_title("mfx – X-Plane 12 configurator")
             .with_app_id("mfx")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([760.0, 480.0]),
+            .with_inner_size([1150.0, 760.0])
+            .with_min_inner_size([860.0, 540.0]),
         ..Default::default()
     };
     eframe::run_native(
         "mfx",
         options,
         Box::new(|cc| {
+            cc.egui_ctx.set_theme(egui::ThemePreference::Light);
             let ctx = cc.egui_ctx.clone();
             let app = App::new(Arc::new(state::Hardware), Arc::new(move || ctx.request_repaint()));
             Ok(Box::new(Gui { app }))
@@ -40,6 +44,7 @@ struct Gui {
 
 /// Something the user clicked, applied after drawing so the UI can borrow the state freely.
 enum Action {
+    Refresh,
     SelectPort(String),
     Replace(Replace),
     OpenDialog,
@@ -69,25 +74,22 @@ impl eframe::App for Gui {
         let mut actions = Vec::new();
         let app = &mut self.app;
 
-        egui::Panel::top("toolbar").show(ui, |ui| toolbar(ui, app, &mut actions));
+        egui::Panel::top("header").show(ui, |ui| header(ui, app));
         egui::Panel::bottom("status").show(ui, |ui| status(ui, app));
-        egui::Panel::left("boards")
-            .resizable(true)
-            .default_size(240.0)
-            .show(ui, |ui| boards(ui, app, &mut actions));
+        egui::Panel::left("pages")
+            .resizable(false)
+            .exact_size(170.0)
+            .show(ui, |ui| pages(ui, app));
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut app.tab, Tab::Layout, RichText::new("Layout").heading());
-                ui.selectable_value(&mut app.tab, Tab::Test, RichText::new("Test I/O").heading());
-                ui.selectable_value(&mut app.tab, Tab::Firmware, RichText::new("Firmware").heading());
-            });
-            ui.separator();
-            match app.tab {
-                Tab::Layout => layout_tab(ui, app, &mut actions),
-                Tab::Test => test_tab(ui, app, &mut actions),
-                Tab::Firmware => firmware_tab(ui, app, &mut actions),
+            board_strip(ui, app, &mut actions);
+            ui.add_space(6.0);
+            match app.page {
+                Page::Setup => setup_page(ui, app, &mut actions),
+                Page::Inputs => inputs_page(ui, app, &mut actions),
+                Page::Outputs => outputs_page(ui, app, &mut actions),
             }
         });
+        firmware_window(ui.ctx(), app, &mut actions);
         confirm_dialog(ui.ctx(), app, &mut actions);
 
         for a in actions {
@@ -105,6 +107,7 @@ fn mfmc_dialog() -> rfd::FileDialog {
 
 fn apply(app: &mut App, a: Action) {
     match a {
+        Action::Refresh => app.scan(),
         Action::SelectPort(p) => app.select_port(&p),
         Action::Replace(r) => app.replace(r),
         Action::OpenDialog => {
@@ -154,33 +157,6 @@ fn with_mfmc(p: PathBuf) -> PathBuf {
     }
 }
 
-fn toolbar(ui: &mut egui::Ui, app: &App, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        ui.menu_button("New layout", |ui| {
-            for b in crate::board::defs::all() {
-                if ui.button(&b.info.friendly_name).clicked() {
-                    actions.push(Action::Replace(Replace::New(b.key().to_string())));
-                }
-            }
-        });
-        if ui.button("Open .mfmc…").clicked() {
-            actions.push(Action::OpenDialog);
-        }
-        let has_doc = app.doc.is_some();
-        if ui.add_enabled(has_doc, egui::Button::new("Save")).clicked() {
-            actions.push(Action::SaveDialog { ask: false });
-        }
-        if ui.add_enabled(has_doc, egui::Button::new("Save as…")).clicked() {
-            actions.push(Action::SaveDialog { ask: true });
-        }
-        ui.separator();
-        if let Some(b) = &app.busy {
-            ui.spinner();
-            ui.label(b);
-        }
-    });
-}
-
 fn status(ui: &mut egui::Ui, app: &App) {
     egui::CollapsingHeader::new(match app.log.last() {
         Some((Level::Error, m)) => RichText::new(m).color(ui.visuals().error_fg_color),
@@ -203,42 +179,124 @@ fn status(ui: &mut egui::Ui, app: &App) {
     });
 }
 
-fn boards(ui: &mut egui::Ui, app: &App, actions: &mut Vec<Action>) {
-    ui.heading("Boards");
-    if app.ports.is_empty() {
-        ui.label("No USB serial devices. Plug in a board.");
-    }
-    for p in &app.ports {
-        let selected = app.port.as_deref() == Some(p.port.as_str());
-        let (title, detail) = match app.port_state.get(&p.port) {
-            Some(PortState::Board(i)) => (i.name.clone(), format!("{}, firmware {}", i.kind, i.version)),
-            Some(PortState::Failed(_)) => ("No MobiFlight firmware".into(), "flash it on the Firmware tab".into()),
-            _ => (
-                p.board
-                    .as_ref()
-                    .map_or("Unknown device".into(), |b| b.info.friendly_name.clone()),
-                "not read yet".into(),
-            ),
-        };
-        let text = format!("{title}\n{detail}\n{}", p.port);
-        let r = ui.add_sized([ui.available_width(), 0.0], egui::Button::selectable(selected, text));
-        let r = match app.port_state.get(&p.port) {
-            Some(PortState::Failed(e)) => r.on_hover_text(e),
-            _ => r.on_hover_text(&p.description),
-        };
-        if r.clicked() {
-            actions.push(Action::SelectPort(p.port.clone()));
+fn header(ui: &mut egui::Ui, app: &App) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.heading(RichText::new("X-Plane 12 configurator").size(24.0).strong());
+        ui.label(RichText::new("MobiFlight boards").weak());
+        if let Some(b) = &app.busy {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(b);
+                ui.spinner();
+            });
         }
-    }
+    });
+    ui.add_space(4.0);
+}
+
+/// The page list on the left.
+fn pages(ui: &mut egui::Ui, app: &mut App) {
     ui.add_space(8.0);
-    if let Some(p) = &app.port {
+    for (page, title, sub) in [
+        (Page::Setup, "Board Setup", "pins and devices"),
+        (Page::Inputs, "Inputs", "test buttons, encoders"),
+        (Page::Outputs, "Outputs", "test LEDs, displays"),
+    ] {
+        let mut job = egui::text::LayoutJob::default();
+        RichText::new(format!("{title}\n")).size(17.0).append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::LEFT,
+        );
+        RichText::new(sub).small().weak().append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::LEFT,
+        );
+        let r = ui.add_sized(
+            [ui.available_width(), 56.0],
+            egui::Button::selectable(app.page == page, job),
+        );
+        if r.clicked() {
+            app.page = page;
+        }
+        ui.add_space(6.0);
+    }
+}
+
+/// Short board family for the board buttons: "MobiFlight Nano" → "Nano".
+fn family(kind: &str) -> &str {
+    kind.strip_prefix("MobiFlight ").unwrap_or(kind)
+}
+
+/// Refresh button, number of boards found, and one button per board.
+fn board_strip(ui: &mut egui::Ui, app: &App, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
         if ui
-            .add_enabled(app.busy.is_none(), egui::Button::new("Read layout from board"))
+            .button("Refresh")
+            .on_hover_text("look for plugged-in boards again")
             .clicked()
         {
-            actions.push(Action::Replace(Replace::ReadBoard(p.clone())));
+            actions.push(Action::Refresh);
         }
-    }
+        let n = app.ports.len();
+        ui.label(match n {
+            0 => "No boards found. Plug in a board.".to_string(),
+            1 => "Found 1 board".to_string(),
+            n => format!("Found {n} boards"),
+        });
+    });
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height(44.0);
+        ui.horizontal_wrapped(|ui| {
+            for p in &app.ports {
+                let selected = app.port.as_deref() == Some(p.port.as_str());
+                let (title, detail) = match app.port_state.get(&p.port) {
+                    Some(PortState::Board(i)) => (
+                        format!("{} – {}", family(&i.kind), i.name),
+                        format!("firmware {}", i.version),
+                    ),
+                    Some(PortState::Failed(_)) => (
+                        "No MobiFlight firmware".into(),
+                        "click to check again, or Update firmware".into(),
+                    ),
+                    _ => (
+                        p.board
+                            .as_ref()
+                            .map_or("Unknown device".into(), |b| b.info.friendly_name.clone()),
+                        if p.board.is_some() {
+                            "checking…"
+                        } else {
+                            "click to read"
+                        }
+                        .into(),
+                    ),
+                };
+                let mut job = egui::text::LayoutJob::default();
+                RichText::new(format!("{title}\n")).strong().append_to(
+                    &mut job,
+                    ui.style(),
+                    egui::FontSelection::Default,
+                    egui::Align::LEFT,
+                );
+                RichText::new(format!("{detail} · {}", p.port))
+                    .small()
+                    .weak()
+                    .append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::LEFT);
+                let r = ui.add(egui::Button::selectable(selected, job).min_size(egui::vec2(150.0, 38.0)));
+                let r = match app.port_state.get(&p.port) {
+                    Some(PortState::Failed(e)) => r.on_hover_text(e),
+                    _ => r.on_hover_text(&p.description),
+                };
+                if r.clicked() {
+                    actions.push(Action::SelectPort(p.port.clone()));
+                }
+            }
+        });
+    });
 }
 
 fn kind_label(d: &ConfigDevice) -> String {
@@ -263,26 +321,188 @@ fn pins_text(d: &ConfigDevice, def: Option<&crate::board::defs::Board>) -> Strin
         .join(", ")
 }
 
-fn layout_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
+/// Board Setup: the device list on the left, the selected device on the right, file and
+/// board actions along the bottom.
+fn setup_page(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+        setup_actions(ui, app, actions);
+        ui.separator();
+        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+            setup_body(ui, app, actions)
+        });
+    });
+}
+
+fn setup_body(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
     let busy = app.busy.is_some();
-    let blocker = app.write_blocker();
+    let port = app.port.clone();
     let selected = app.device;
+    let test = app.device_test();
+    let live = app.live.as_ref();
     let Some(doc) = &mut app.doc else {
-        ui.label("Select a board on the left to read its layout, or start a new layout / open a .mfmc file.");
+        ui.add_space(12.0);
+        ui.label("Select a board above to read its layout, or open a config file / start a new layout below.");
         return;
     };
     let problems = doc.problems();
 
     ui.horizontal(|ui| {
-        ui.label("Board name");
-        ui.add(egui::TextEdit::singleline(&mut doc.cfg.module_name).desired_width(180.0));
-        ui.label(RichText::new(&doc.cfg.module_type).weak());
-        if let Some(f) = &doc.file {
-            ui.label(RichText::new(f.display().to_string()).weak());
+        ui.label(RichText::new("Configuring").size(16.0));
+        ui.add(
+            egui::TextEdit::singleline(&mut doc.cfg.module_name)
+                .font(egui::TextStyle::Heading)
+                .desired_width(200.0),
+        )
+        .on_hover_text("the board's name, shown in MobiFlight Connector");
+        ui.label(RichText::new(family(&doc.cfg.module_type)).weak());
+        if doc.differs_from_board() {
+            ui.colored_label(ui.visuals().warn_fg_color, "not written to the board");
+        } else if doc.board.is_some() {
+            ui.label(RichText::new("same as on the board").weak());
+        }
+        if doc.dirty() {
+            ui.colored_label(ui.visuals().warn_fg_color, "unsaved changes");
+        }
+        if let Some(p) = &port {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Reload from board"))
+                    .on_hover_text("read the layout stored on the selected board again")
+                    .clicked()
+                {
+                    actions.push(Action::Replace(Replace::ReadBoard(p.clone())));
+                }
+            });
         }
     });
-    ui.horizontal(|ui| {
-        let write = ui.add_enabled(blocker.is_none() && !busy, egui::Button::new("Write to board"));
+    if let Some(f) = &doc.file {
+        ui.label(RichText::new(f.display().to_string()).weak().small());
+    }
+    ui.add_space(6.0);
+
+    ui.columns(2, |cols| {
+        // Left: add + device list.
+        let ui = &mut cols[0];
+        egui::ComboBox::from_id_salt("add_new")
+            .selected_text("Add new…")
+            .width(ui.available_width().min(260.0))
+            .show_ui(ui, |ui| {
+                for k in NewKind::ALL {
+                    if ui.selectable_label(false, k.label()).clicked() {
+                        actions.push(Action::Add(k));
+                    }
+                }
+            });
+        ui.add_space(4.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(ui.available_height() - 8.0);
+            egui::ScrollArea::vertical().id_salt("devices").show(ui, |ui| {
+                egui::Grid::new("devices")
+                    .striped(true)
+                    .num_columns(4)
+                    .spacing([14.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.strong("Control");
+                        ui.strong("Name");
+                        ui.strong("Pins");
+                        ui.label("");
+                        ui.end_row();
+                        for (i, d) in doc.cfg.devices.iter().enumerate() {
+                            let bad = problems.iter().any(|p| p.device == Some(i));
+                            let mut name = RichText::new(d.name());
+                            if bad {
+                                name = name.color(ui.visuals().error_fg_color);
+                            }
+                            let sel = selected == Some(i);
+                            let a = ui.selectable_label(sel, kind_label(d));
+                            let b = ui.selectable_label(sel, name);
+                            if a.clicked() || b.clicked() {
+                                actions.push(Action::SelectDevice(i));
+                            }
+                            ui.label(RichText::new(pins_text(d, doc.def.as_ref())).weak());
+                            if ui.small_button("x").on_hover_text("remove").clicked() {
+                                actions.push(Action::Remove(i));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if doc.cfg.devices.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("No controls yet. Use “Add new…” above.").weak());
+                }
+                if !problems.is_empty() {
+                    ui.add_space(8.0);
+                    for p in &problems {
+                        ui.colored_label(ui.visuals().error_fg_color, format!("Problem: {}", p.message));
+                    }
+                }
+            });
+        });
+
+        // Right: the selected device.
+        let ui = &mut cols[1];
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(ui.available_height() - 8.0);
+            egui::ScrollArea::vertical().id_salt("device_editor").show(ui, |ui| {
+                match selected.filter(|i| *i < doc.cfg.devices.len()) {
+                    Some(i) => {
+                        device_editor(ui, doc, i, actions);
+                        if let Some(t) = &test {
+                            ui.add_space(10.0);
+                            ui.separator();
+                            control_test(ui, t, live, busy, actions);
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new("Select a control on the left to edit it.").weak());
+                    }
+                }
+                ui.add_space(12.0);
+                egui::CollapsingHeader::new("All board pins")
+                    .default_open(false)
+                    .show(ui, |ui| pin_map(ui, doc, selected));
+            });
+        });
+    });
+}
+
+/// Open / save, write to the board, firmware.
+fn setup_actions(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
+    let busy = app.busy.is_some();
+    let has_doc = app.doc.is_some();
+    let blocker = app.write_blocker();
+    ui.add_space(4.0);
+    // A fixed-height row: in the bottom-up parent layout a plain `horizontal` would grow
+    // downwards out of view.
+    let row = egui::vec2(ui.available_width(), 38.0);
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let big = |t: &str| egui::Button::new(RichText::new(t).size(15.0)).min_size(egui::vec2(110.0, 34.0));
+        if ui.add(big("Open config…")).clicked() {
+            actions.push(Action::OpenDialog);
+        }
+        if ui
+            .add_enabled(has_doc, big("Save config"))
+            .on_hover_text("save the layout as a .mfmc file (MobiFlight's board config)")
+            .clicked()
+        {
+            actions.push(Action::SaveDialog { ask: false });
+        }
+        if ui.add_enabled(has_doc, big("Save as…")).clicked() {
+            actions.push(Action::SaveDialog { ask: true });
+        }
+        ui.menu_button(RichText::new("New layout…").size(15.0), |ui| {
+            for b in crate::board::defs::all() {
+                if ui.button(&b.info.friendly_name).clicked() {
+                    actions.push(Action::Replace(Replace::New(b.key().to_string())));
+                }
+            }
+        })
+        .response
+        .on_hover_text("start an empty layout for a board type");
+        ui.separator();
+        let write = ui.add_enabled(has_doc && blocker.is_none() && !busy, big("Write to board"));
         let write = match &blocker {
             Some(why) => write.on_disabled_hover_text(why),
             None => write.on_hover_text("store this layout on the selected board and verify it"),
@@ -290,72 +510,243 @@ fn layout_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
         if write.clicked() {
             actions.push(Action::Write);
         }
-        if doc.differs_from_board() {
-            ui.colored_label(ui.visuals().warn_fg_color, "Not written to the board yet");
-        } else if doc.board.is_some() {
-            ui.label(RichText::new("Same as on the board").weak());
-        }
-        if doc.dirty() {
-            ui.colored_label(ui.visuals().warn_fg_color, "Unsaved changes");
+        if ui
+            .add(big("Update firmware…"))
+            .on_hover_text("install MobiFlight firmware on the selected board")
+            .clicked()
+        {
+            app.firmware_open = true;
         }
     });
-    ui.separator();
+    ui.add_space(4.0);
+}
 
-    egui::Panel::right("device_editor")
-        .resizable(true)
-        .default_size(320.0)
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                match selected.filter(|i| *i < doc.cfg.devices.len()) {
-                    Some(i) => device_editor(ui, doc, i, actions),
-                    None => {
-                        ui.label("Select a device to edit it.");
-                    }
-                }
-                ui.add_space(12.0);
-                pin_map(ui, doc, selected);
-            });
+/// How a pin is shown in pin lists, and the other devices using it.
+struct PinInfo<'a> {
+    all: Vec<u32>,
+    owners: &'a BTreeMap<u32, Vec<String>>,
+    own_name: String,
+    def: Option<&'a crate::board::defs::Board>,
+    pwm: Vec<u32>,
+    /// Scroll the lists to the chosen pin (the selection just changed).
+    scroll: bool,
+}
+
+impl PinInfo<'_> {
+    fn others(&self, p: u32) -> Vec<&str> {
+        self.owners
+            .get(&p)
+            .map(|v| v.iter().map(String::as_str).filter(|u| *u != self.own_name).collect())
+            .unwrap_or_default()
+    }
+
+    fn label(&self, p: u32) -> String {
+        let mut s = match edit::analog_name(self.def, p) {
+            Some(a) => format!("{a}  ({p})"),
+            None => p.to_string(),
+        };
+        if self.pwm.contains(&p) {
+            s.push_str("  ~");
+        }
+        if edit::is_i2c(self.def, p) {
+            s.push_str("  I2C");
+        }
+        s
+    }
+
+    /// One scrollable pin list per pin role. Pins used by other devices are grey but can
+    /// still be chosen; the conflict is then shown as a warning.
+    fn lists(&self, ui: &mut egui::Ui, roles: &mut [(&str, &mut u32)]) {
+        for (role, value) in roles.iter() {
+            let others = self.others(**value);
+            if !others.is_empty() {
+                let pin = edit::analog_name(self.def, **value).unwrap_or_else(|| value.to_string());
+                let what = if roles.len() > 1 {
+                    format!(" ({})", role.to_lowercase())
+                } else {
+                    String::new()
+                };
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("Pin {pin}{what} is currently used by {}", others.join(", ")),
+                );
+            }
+        }
+        ui.horizontal_top(|ui| {
+            for (role, value) in roles.iter_mut() {
+                ui.vertical(|ui| {
+                    ui.label(*role);
+                    egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
+                        ui.set_width(150.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("pins", *role))
+                            .max_height(200.0)
+                            .show(ui, |ui| {
+                                for p in &self.all {
+                                    let others = self.others(*p);
+                                    let mut text = RichText::new(self.label(*p));
+                                    if !others.is_empty() {
+                                        text = text.color(ui.visuals().weak_text_color()).italics();
+                                    }
+                                    let chosen = **value == *p;
+                                    let r = ui.selectable_label(chosen, text);
+                                    let r = if others.is_empty() {
+                                        r
+                                    } else {
+                                        r.on_hover_text(format!("used by {}", others.join(", ")))
+                                    };
+                                    if chosen && self.scroll {
+                                        r.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    if r.clicked() {
+                                        **value = *p;
+                                    }
+                                }
+                            });
+                    });
+                });
+            }
         });
+    }
+}
+
+fn device_editor(ui: &mut egui::Ui, doc: &mut state::Doc, i: usize, actions: &mut Vec<Action>) {
+    let owners = owners(doc);
+    let def = doc.def.clone();
+    let n = doc.cfg.devices.len();
+    let dev = &mut doc.cfg.devices[i];
+    let scroll = ui.data_mut(|d| {
+        let key = egui::Id::unique("pin_lists_device");
+        let changed = d.get_temp::<usize>(key) != Some(i);
+        d.insert_temp(key, i);
+        changed
+    });
+    let pins = PinInfo {
+        all: edit::digital_pins(def.as_ref()),
+        owners: &owners,
+        own_name: dev.name().to_string(),
+        def: def.as_ref(),
+        pwm: def
+            .as_ref()
+            .map(|b| b.pins.iter().filter(|p| p.pwm).map(|p| p.pin).collect())
+            .unwrap_or_default(),
+        scroll,
+    };
+    let kind = kind_label(dev);
 
     ui.horizontal(|ui| {
-        ui.label("Add:");
-        for k in NewKind::ALL {
-            if ui.button(k.label()).clicked() {
-                actions.push(Action::Add(k));
+        ui.label("Type");
+        ui.strong(kind);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Remove").clicked() {
+                actions.push(Action::Remove(i));
             }
-        }
-    });
-    if !problems.is_empty() {
-        ui.add_space(4.0);
-        for p in &problems {
-            ui.colored_label(ui.visuals().error_fg_color, format!("Problem: {}", p.message));
-        }
-    }
-    ui.add_space(4.0);
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        egui::Grid::new("devices").striped(true).num_columns(3).show(ui, |ui| {
-            ui.strong("Device");
-            ui.strong("Type");
-            ui.strong("Pins");
-            ui.end_row();
-            for (i, d) in doc.cfg.devices.iter().enumerate() {
-                let bad = problems.iter().any(|p| p.device == Some(i));
-                let mut name = RichText::new(d.name());
-                if bad {
-                    name = name.color(ui.visuals().error_fg_color);
-                }
-                if ui.selectable_label(selected == Some(i), name).clicked() {
-                    actions.push(Action::SelectDevice(i));
-                }
-                ui.label(kind_label(d));
-                ui.label(pins_text(d, doc.def.as_ref()));
-                ui.end_row();
+            if ui
+                .add_enabled(i + 1 < n, egui::Button::new("Down").small())
+                .on_hover_text("move down")
+                .clicked()
+            {
+                actions.push(Action::Move(i, 1));
+            }
+            if ui
+                .add_enabled(i > 0, egui::Button::new("Up").small())
+                .on_hover_text("move up")
+                .clicked()
+            {
+                actions.push(Action::Move(i, -1));
             }
         });
-        if doc.cfg.devices.is_empty() {
-            ui.label("No devices yet. Add one above.");
-        }
     });
+    let name_row = |ui: &mut egui::Ui, name: &mut String| {
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(name).desired_width(200.0));
+        });
+    };
+    ui.add_space(4.0);
+    match dev {
+        ConfigDevice::Button { name, pin } | ConfigDevice::Output { name, pin } => {
+            name_row(ui, name);
+            ui.add_space(4.0);
+            pins.lists(ui, &mut [("Pin", pin)]);
+        }
+        ConfigDevice::Encoder {
+            name,
+            pin_left,
+            pin_right,
+            encoder_type,
+        } => {
+            name_row(ui, name);
+            ui.horizontal(|ui| {
+                ui.label("Encoder type");
+                egui::ComboBox::from_id_salt("enc_type")
+                    .selected_text(ENCODER_TYPES.get(*encoder_type as usize).copied().unwrap_or("?"))
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for (t, label) in ENCODER_TYPES.iter().enumerate() {
+                            ui.selectable_value(encoder_type, t as u32, *label);
+                        }
+                    });
+            });
+            ui.add_space(4.0);
+            pins.lists(ui, &mut [("Left pin", pin_left), ("Right pin", pin_right)]);
+        }
+        ConfigDevice::LedModule {
+            name,
+            model_type,
+            din_pin,
+            cls_pin,
+            clk_pin,
+            brightness,
+            num_modules,
+        } => {
+            name_row(ui, name);
+            egui::Grid::new("led_fields")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    if *model_type != LED_MODEL_MAX72XX {
+                        ui.label("Model");
+                        ui.label(format!("type {model_type} (kept as-is)"));
+                        ui.end_row();
+                    }
+                    ui.label("Brightness");
+                    ui.add(egui::Slider::new(brightness, 0..=15));
+                    ui.end_row();
+                    ui.label("Modules");
+                    ui.add(egui::Slider::new(num_modules, 1..=8))
+                        .on_hover_text("MAX7219 chips daisy-chained");
+                    ui.end_row();
+                });
+            ui.add_space(4.0);
+            if *model_type == LED_MODEL_MAX72XX {
+                pins.lists(
+                    ui,
+                    &mut [("DIN pin", din_pin), ("CS pin", cls_pin), ("CLK pin", clk_pin)],
+                );
+            } else {
+                pins.lists(ui, &mut [("DIN pin", din_pin), ("CLK pin", clk_pin)]);
+            }
+        }
+        ConfigDevice::Other { element, attrs } => {
+            egui::Grid::new("other_fields")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Kind");
+                    ui.label(element.as_str());
+                    ui.end_row();
+                    for (k, v) in attrs.iter() {
+                        ui.label(k.as_str());
+                        ui.label(v.as_str());
+                        ui.end_row();
+                    }
+                });
+            ui.label(
+                RichText::new("mfx can't edit or write this device type. It is kept when saving the .mfmc.").weak(),
+            );
+        }
+    }
 }
 
 /// Owner name of every used pin, for pin pickers.
@@ -367,145 +758,6 @@ fn owners(doc: &state::Doc) -> BTreeMap<u32, Vec<String>> {
         }
     }
     m
-}
-
-fn device_editor(ui: &mut egui::Ui, doc: &mut state::Doc, i: usize, actions: &mut Vec<Action>) {
-    let owners = owners(doc);
-    let def = doc.def.clone();
-    let all = edit::digital_pins(def.as_ref());
-    let pwm: Vec<u32> = doc
-        .def
-        .as_ref()
-        .map(|b| b.pins.iter().filter(|p| p.pwm).map(|p| p.pin).collect())
-        .unwrap_or_default();
-    let n = doc.cfg.devices.len();
-    let dev = &mut doc.cfg.devices[i];
-    let own_name = dev.name().to_string();
-
-    ui.heading(kind_label(dev));
-    ui.horizontal(|ui| {
-        if ui.add_enabled(i > 0, egui::Button::new("Move up")).clicked() {
-            actions.push(Action::Move(i, -1));
-        }
-        if ui.add_enabled(i + 1 < n, egui::Button::new("Move down")).clicked() {
-            actions.push(Action::Move(i, 1));
-        }
-        if ui.button("Remove").clicked() {
-            actions.push(Action::Remove(i));
-        }
-    });
-    ui.add_space(4.0);
-
-    let pin = |ui: &mut egui::Ui, label: &str, value: &mut u32| {
-        ui.label(label);
-        let describe = |p: u32| {
-            let users: Vec<&String> = owners.get(&p).map(|v| v.iter().collect()).unwrap_or_default();
-            let others: Vec<&&String> = users.iter().filter(|u| ***u != own_name).collect();
-            let mut s = match edit::analog_name(def.as_ref(), p) {
-                Some(a) => format!("{a}  (pin {p})"),
-                None => format!("{p}"),
-            };
-            if pwm.contains(&p) {
-                s.push_str("  PWM");
-            }
-            if edit::is_i2c(def.as_ref(), p) {
-                s.push_str("  I2C");
-            }
-            if !others.is_empty() {
-                s.push_str(&format!(
-                    "  (used by {})",
-                    others.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-                ));
-            }
-            s
-        };
-        egui::ComboBox::from_id_salt(("pin", label))
-            .selected_text(describe(*value))
-            .width(200.0)
-            .show_ui(ui, |ui| {
-                for p in &all {
-                    ui.selectable_value(value, *p, describe(*p));
-                }
-            });
-        ui.end_row();
-    };
-
-    egui::Grid::new("device_fields")
-        .num_columns(2)
-        .spacing([8.0, 6.0])
-        .show(ui, |ui| match dev {
-            ConfigDevice::Button { name, pin: p } | ConfigDevice::Output { name, pin: p } => {
-                ui.label("Name");
-                ui.text_edit_singleline(name);
-                ui.end_row();
-                pin(ui, "Pin", p);
-            }
-            ConfigDevice::Encoder {
-                name,
-                pin_left,
-                pin_right,
-                encoder_type,
-            } => {
-                ui.label("Name");
-                ui.text_edit_singleline(name);
-                ui.end_row();
-                pin(ui, "Left pin", pin_left);
-                pin(ui, "Right pin", pin_right);
-                ui.label("Type");
-                egui::ComboBox::from_id_salt("enc_type")
-                    .selected_text(ENCODER_TYPES.get(*encoder_type as usize).copied().unwrap_or("?"))
-                    .width(200.0)
-                    .show_ui(ui, |ui| {
-                        for (t, label) in ENCODER_TYPES.iter().enumerate() {
-                            ui.selectable_value(encoder_type, t as u32, *label);
-                        }
-                    });
-                ui.end_row();
-            }
-            ConfigDevice::LedModule {
-                name,
-                model_type,
-                din_pin,
-                cls_pin,
-                clk_pin,
-                brightness,
-                num_modules,
-            } => {
-                ui.label("Name");
-                ui.text_edit_singleline(name);
-                ui.end_row();
-                if *model_type != LED_MODEL_MAX72XX {
-                    ui.label("Model");
-                    ui.label(format!("type {model_type} (kept as-is)"));
-                    ui.end_row();
-                }
-                pin(ui, "DIN pin", din_pin);
-                if *model_type == LED_MODEL_MAX72XX {
-                    pin(ui, "CS pin", cls_pin);
-                }
-                pin(ui, "CLK pin", clk_pin);
-                ui.label("Brightness");
-                ui.add(egui::Slider::new(brightness, 0..=15));
-                ui.end_row();
-                ui.label("Modules");
-                ui.add(egui::Slider::new(num_modules, 1..=8))
-                    .on_hover_text("MAX7219 chips daisy-chained");
-                ui.end_row();
-            }
-            ConfigDevice::Other { element, attrs } => {
-                ui.label("Kind");
-                ui.label(element.as_str());
-                ui.end_row();
-                for (k, v) in attrs.iter() {
-                    ui.label(k.as_str());
-                    ui.label(v.as_str());
-                    ui.end_row();
-                }
-            }
-        });
-    if matches!(dev, ConfigDevice::Other { .. }) {
-        ui.label(RichText::new("mfx can't edit or write this device type. It is kept when saving the .mfmc.").weak());
-    }
 }
 
 /// The board's pins, coloured by use, with the selected device's pins highlighted.
@@ -570,16 +822,146 @@ fn pin_map(ui: &mut egui::Ui, doc: &state::Doc, selected: Option<usize>) {
     );
 }
 
-fn test_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
-    let busy = app.busy.is_some();
-    let Some(live) = &app.live else {
-        ui.label("Connect to the selected board to see its buttons and encoders and switch its outputs.");
-        ui.label(RichText::new("The test uses the layout stored on the board, so write your changes first.").weak());
-        let can = app.selected_info().is_some() && !busy;
-        if ui.add_enabled(can, egui::Button::new("Connect")).clicked() {
-            actions.push(Action::Connect);
+/// Test section under the selected control: watch an input, switch an output.
+fn control_test(ui: &mut egui::Ui, test: &DeviceTest, live: Option<&Live>, busy: bool, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.strong("Test on the board");
+        if live.is_some() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Disconnect").clicked() {
+                    actions.push(Action::Disconnect);
+                }
+            });
+        }
+    });
+    ui.add_space(4.0);
+    let (name, kind) = match test {
+        DeviceTest::Unavailable(why) => {
+            ui.label(RichText::new(why).weak());
+            return;
+        }
+        DeviceTest::NotConnected => {
+            ui.label(RichText::new("Connect to the board to check this control works.").weak());
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy, egui::Button::new("Connect and test")).clicked() {
+                    actions.push(Action::Connect);
+                }
+            });
+            return;
+        }
+        DeviceTest::Ready { name, kind } => (name, *kind),
+    };
+    let Some(live) = live else { return };
+    if is_input(kind) {
+        let age = live.activity.get(name).map(|t| t.elapsed().as_secs_f32());
+        let a = age.map_or(0.0, |s| (1.0 - s / 1.5).max(0.0));
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+            let color = if a > 0.0 {
+                Color32::from_rgb(40, 180, 70).gamma_multiply(0.3 + 0.7 * a)
+            } else {
+                ui.visuals().widgets.inactive.bg_fill
+            };
+            ui.painter().circle_filled(dot.center(), 10.0, color);
+            let hint = match kind {
+                Kind::Encoder => "Turn the encoder both ways.",
+                Kind::Button => "Press and release the button.",
+                _ => "Use the input.",
+            };
+            ui.label(if a > 0.0 {
+                RichText::new("Working!").strong()
+            } else {
+                RichText::new(hint)
+            });
+        });
+        match live.recent.get(name) {
+            Some(events) => {
+                ui.label(
+                    RichText::new(format!(
+                        "Last events: {}",
+                        events.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ))
+                    .weak(),
+                );
+            }
+            None => {
+                ui.label(RichText::new("Nothing received yet.").weak());
+            }
         }
         return;
+    }
+    match kind {
+        Kind::Output | Kind::LedSegment => {
+            let on = live.lit.contains(name);
+            ui.horizontal(|ui| {
+                let label = match (kind == Kind::Output, on) {
+                    (true, false) => "Turn on",
+                    (true, true) => "Turn off",
+                    (false, false) => "Show 8888",
+                    (false, true) => "Clear display",
+                };
+                if ui.button(label).clicked() {
+                    actions.push(Action::Toggle(kind, name.clone()));
+                }
+                if on {
+                    ui.label(
+                        RichText::new(if kind == Kind::Output {
+                            "should be lit now"
+                        } else {
+                            "every digit should show 8"
+                        })
+                        .weak(),
+                    );
+                }
+            });
+            if kind == Kind::LedSegment {
+                let stored = live
+                    .board
+                    .info()
+                    .devices
+                    .iter()
+                    .find(|d| &d.name == name)
+                    .and_then(|d| d.pins.get(4))
+                    .map_or(15, |b| *b as i32);
+                let mut v = live.brightness.get(name).copied().unwrap_or(stored);
+                if ui.add(egui::Slider::new(&mut v, 0..=15).text("brightness")).changed() {
+                    actions.push(Action::Brightness(name.clone(), v));
+                }
+            }
+        }
+        _ => {
+            ui.label(RichText::new("mfx can't test this control type yet.").weak());
+        }
+    }
+}
+
+fn is_input(k: Kind) -> bool {
+    matches!(
+        k,
+        Kind::Button | Kind::Encoder | Kind::InputShiftRegister | Kind::InputMultiplexer
+    )
+}
+
+/// Connect / disconnect line shared by the Inputs and Outputs pages. Returns false when not
+/// connected (and has drawn the connect prompt instead).
+fn live_header(ui: &mut egui::Ui, app: &App, actions: &mut Vec<Action>, what: &str) -> bool {
+    let busy = app.busy.is_some();
+    let Some(live) = &app.live else {
+        ui.add_space(8.0);
+        ui.label(format!("Connect to the selected board to {what}."));
+        ui.label(RichText::new("The test uses the layout stored on the board, so write your changes first.").weak());
+        ui.add_space(4.0);
+        let can = app.selected_info().is_some() && !busy;
+        if ui
+            .add_enabled(
+                can,
+                egui::Button::new(RichText::new("Connect").size(15.0)).min_size(egui::vec2(130.0, 32.0)),
+            )
+            .clicked()
+        {
+            actions.push(Action::Connect);
+        }
+        return false;
     };
     let info = live.board.info();
     ui.horizontal(|ui| {
@@ -588,6 +970,12 @@ fn test_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
             actions.push(Action::Disconnect);
         }
     });
+    if app.port.as_deref() != Some(live.port.as_str()) {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "This is not the board selected above. Disconnect and connect again to test that one.",
+        );
+    }
     if app.doc.as_ref().is_some_and(|d| d.differs_from_board()) {
         ui.colored_label(
             ui.visuals().warn_fg_color,
@@ -595,43 +983,39 @@ fn test_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
         );
     }
     ui.separator();
+    true
+}
 
+fn inputs_page(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
+    if !live_header(ui, app, actions, "see its buttons and encoders react") {
+        return;
+    }
+    let Some(live) = &app.live else { return };
+    let info = live.board.info();
     ui.columns(2, |cols| {
         let ui = &mut cols[0];
-        ui.strong("Devices on the board");
-        egui::ScrollArea::vertical().id_salt("live_devices").show(ui, |ui| {
-            egui::Grid::new("live").striped(true).num_columns(2).show(ui, |ui| {
-                for d in &info.devices {
+        ui.strong("Inputs on the board");
+        egui::ScrollArea::vertical().id_salt("live_inputs").show(ui, |ui| {
+            egui::Grid::new("live_in").striped(true).num_columns(3).show(ui, |ui| {
+                let mut any = false;
+                for d in info.devices.iter().filter(|d| is_input(d.kind)) {
+                    any = true;
+                    let age = live.activity.get(&d.name).map(|t| t.elapsed().as_secs_f32());
+                    let a = age.map_or(0.0, |s| (1.0 - s / 1.5).max(0.0));
+                    let (dot, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                    let lit = Color32::from_rgb(60, 200, 90);
+                    let color = if a > 0.0 {
+                        lit.gamma_multiply(0.3 + 0.7 * a)
+                    } else {
+                        ui.visuals().widgets.inactive.bg_fill
+                    };
+                    ui.painter().circle_filled(dot.center(), 6.0, color);
                     ui.label(&d.name);
-                    match d.kind {
-                        Kind::Button | Kind::Encoder | Kind::InputShiftRegister | Kind::InputMultiplexer => {
-                            let age = live.activity.get(&d.name).map(|t| t.elapsed().as_secs_f32());
-                            let a = age.map_or(0.0, |s| (1.0 - s / 1.5).max(0.0));
-                            let color = Color32::from_rgb(60, 200, 90).gamma_multiply(0.25 + 0.75 * a);
-                            let text = if a > 0.0 { "active" } else { "waiting for input" };
-                            ui.colored_label(if a > 0.0 { color } else { ui.visuals().weak_text_color() }, text);
-                        }
-                        Kind::Output | Kind::LedSegment => {
-                            ui.horizontal(|ui| {
-                                let on = live.lit.contains(&d.name);
-                                let label = if d.kind == Kind::Output { "light" } else { "show 8888" };
-                                if ui.selectable_label(on, label).clicked() {
-                                    actions.push(Action::Toggle(d.kind, d.name.clone()));
-                                }
-                                if d.kind == Kind::LedSegment {
-                                    // Device fields: model, DIN, CS, CLK, brightness, modules.
-                                    let stored = d.pins.get(4).map_or(15, |b| *b as i32);
-                                    let mut v = live.brightness.get(&d.name).copied().unwrap_or(stored);
-                                    if ui.add(egui::Slider::new(&mut v, 0..=15).text("brightness")).changed() {
-                                        actions.push(Action::Brightness(d.name.clone(), v));
-                                    }
-                                }
-                            });
-                        }
-                        _ => {
-                            ui.label(RichText::new(format!("{:?}", d.kind)).weak());
-                        }
-                    }
+                    ui.label(RichText::new(format!("{:?}", d.kind).to_lowercase()).weak());
+                    ui.end_row();
+                }
+                if !any {
+                    ui.label(RichText::new("No inputs stored on this board.").weak());
                     ui.end_row();
                 }
             });
@@ -658,9 +1042,63 @@ fn test_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
     });
 }
 
+fn outputs_page(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
+    if !live_header(ui, app, actions, "switch its LEDs and displays") {
+        return;
+    }
+    let Some(live) = &app.live else { return };
+    let info = live.board.info();
+    ui.strong("Outputs on the board");
+    egui::ScrollArea::vertical().id_salt("live_outputs").show(ui, |ui| {
+        egui::Grid::new("live_out")
+            .striped(true)
+            .num_columns(2)
+            .spacing([16.0, 8.0])
+            .show(ui, |ui| {
+                let mut any = false;
+                for d in info.devices.iter().filter(|d| !is_input(d.kind)) {
+                    any = true;
+                    ui.label(&d.name);
+                    match d.kind {
+                        Kind::Output | Kind::LedSegment => {
+                            ui.horizontal(|ui| {
+                                let on = live.lit.contains(&d.name);
+                                let label = match (d.kind == Kind::Output, on) {
+                                    (true, false) => "turn on",
+                                    (true, true) => "on – turn off",
+                                    (false, false) => "show 8888",
+                                    (false, true) => "showing 8888 – clear",
+                                };
+                                if ui.selectable_label(on, label).clicked() {
+                                    actions.push(Action::Toggle(d.kind, d.name.clone()));
+                                }
+                                if d.kind == Kind::LedSegment {
+                                    // Device fields: model, DIN, CS, CLK, brightness, modules.
+                                    let stored = d.pins.get(4).map_or(15, |b| *b as i32);
+                                    let mut v = live.brightness.get(&d.name).copied().unwrap_or(stored);
+                                    if ui.add(egui::Slider::new(&mut v, 0..=15).text("brightness")).changed() {
+                                        actions.push(Action::Brightness(d.name.clone(), v));
+                                    }
+                                }
+                            });
+                        }
+                        _ => {
+                            ui.label(RichText::new(format!("{:?} (no test yet)", d.kind)).weak());
+                        }
+                    }
+                    ui.end_row();
+                }
+                if !any {
+                    ui.label(RichText::new("No outputs stored on this board.").weak());
+                    ui.end_row();
+                }
+            });
+    });
+}
+
 fn firmware_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
     let Some(port) = app.port.clone() else {
-        ui.label("Select a board on the left.");
+        ui.label("Select a board first.");
         return;
     };
     let busy = app.busy.is_some();
@@ -817,6 +1255,18 @@ fn firmware_tab(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
             actions.push(Action::Flash(true));
         }
     });
+}
+
+fn firmware_window(ctx: &egui::Context, app: &mut App, actions: &mut Vec<Action>) {
+    let mut open = app.firmware_open;
+    egui::Window::new("Update firmware")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(560.0)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| firmware_tab(ui, app, actions));
+    app.firmware_open &= open;
 }
 
 fn confirm_dialog(ctx: &egui::Context, app: &mut App, actions: &mut Vec<Action>) {

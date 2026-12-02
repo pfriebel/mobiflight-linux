@@ -31,17 +31,23 @@ Add yourself to the serial group, then log out and back in:
 ### Board GUI
 `mfx` (or `mfx gui`) opens the board window:
 
-- **Boards** (left): plugged-in USB boards, detected automatically. Selecting one reads
-  its name, firmware and stored layout.
-- **Layout**: add, edit, reorder and remove buttons, encoders, outputs and MAX7219
-  7-segment modules. Pins are picked from the board's real pin list, with analog pins under
-  their board labels (`A0`…; the Nano's A6/A7 are analog-only and not offered). Conflicts, pins the
-  board doesn't have, device limits and the EEPROM size are checked as you type. **Write
-  to board** stores the layout and reads it back to verify it. Layouts can also be
-  saved and opened as `.mfmc` files, the format MobiFlight Connector uses.
-- **Test I/O**: connect to the board, watch button and encoder events, light outputs and
-  show `88888888` on 7-segment displays. It uses the layout stored on the board.
-- **Firmware**: pick the MobiFlight Connector version your Windows PC runs (typed, or chosen
+- **Boards** (top): plugged-in USB boards, detected automatically (**Refresh** looks
+  again). Selecting one reads its name, firmware and stored layout.
+- **Board Setup**: the board's controls on the left; **Add new…** adds a button, encoder,
+  output or MAX7219 7-segment module. The selected control is edited on the right: name,
+  options and one pin list per pin, taken from the board's real pins, with analog pins under
+  their board labels (`A0`…; the Nano's A6/A7 are analog-only and not offered). Pins used by
+  another control are grey but can still be picked; a warning then names the other control.
+  Conflicts, pins the board doesn't have, device limits and the EEPROM size are checked as
+  you type. Under the editor, **Test on the board** checks the selected control on the
+  real board once it is stored there as shown: a button or encoder lights up and lists its
+  latest events, an output can be switched on, a 7-segment module shows `8888` with a
+  brightness slider. The test connection comes back by itself after writing. Along the bottom: open and save `.mfmc` files (the format MobiFlight Connector
+  uses), start a new layout, **Write to board** (stores the layout and reads it back to
+  verify it) and **Update firmware…**.
+- **Inputs** / **Outputs**: connect to the board, watch button and encoder events, light
+  outputs and show `88888888` on 7-segment displays. It uses the layout stored on the board.
+- **Update firmware…**: pick the MobiFlight Connector version your Windows PC runs (typed, or chosen
   from the downloaded versions or the list on GitHub, betas included), download it, and flash
   the firmware that version expects, so Connector won't ask to update the board. **Wipe the
   board** installs MobiFlight's reset firmware. Flashing needs `avrdude`

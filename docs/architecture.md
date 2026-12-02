@@ -56,7 +56,10 @@ items are dropped with a warning.
 ## Board GUI
 `mfx gui` (the default with no arguments) is for board work only. Projects are edited in
 MobiFlight Connector on Windows. `App::tick` runs every frame: it collects finished
-jobs, live events and hotplug changes (a port rescan every 2 s). Every job opens the
+jobs, live events and hotplug changes (a port rescan every 2 s). A newly plugged port
+with a known board USB id is read in the background after 1.5 s (time to boot, and for udev
+to set permissions), up to 3 tries; this only updates the board's identity and stored layout,
+never the layout being edited. Other serial devices are only read when clicked. Every job opens the
 serial port itself, so starting one drops the live test connection first. The live test
 shows the layout stored on the board, not the edited one.
 

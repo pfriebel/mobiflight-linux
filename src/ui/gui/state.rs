@@ -74,10 +74,13 @@ impl Ops for Hardware {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Layout,
-    Test,
-    Firmware,
+pub enum Page {
+    /// Pick a board and edit its layout.
+    Setup,
+    /// Live test of the board's buttons and encoders.
+    Inputs,
+    /// Live test of the board's LEDs and displays.
+    Outputs,
 }
 
 /// What we know about the board behind a port.
@@ -179,12 +182,29 @@ pub struct Live {
     pub lit: BTreeSet<String>,
     /// Brightness last sent to each 7-segment display.
     pub brightness: BTreeMap<String, i32>,
+    /// Latest events of each input device, newest last.
+    pub recent: BTreeMap<String, VecDeque<String>>,
 }
+
+/// Whether the selected control can be tested on the board right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceTest {
+    /// Not possible; says why.
+    Unavailable(String),
+    /// Possible once connected to the board.
+    NotConnected,
+    /// Connected; the control as the board reports it.
+    Ready { name: String, kind: Kind },
+}
+
+const MAX_RECENT: usize = 5;
 
 const MAX_EVENTS: usize = 200;
 
 enum Done {
     Read(String, Result<(BoardInfo, BoardConfig)>),
+    /// A plugged-in board was checked in the background; the number is the attempt.
+    Identified(String, u32, Result<(BoardInfo, BoardConfig)>),
     Written(String, Result<BoardInfo>),
     Flashed(String, bool, Result<Option<BoardInfo>>),
     Fetched(String, Result<PathBuf>),
@@ -197,7 +217,9 @@ pub struct App {
     waker: Arc<dyn Fn() + Send + Sync>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
-    pub tab: Tab,
+    pub page: Page,
+    /// The firmware window is open.
+    pub firmware_open: bool,
     pub ports: Vec<PortCandidate>,
     pub port_state: BTreeMap<String, PortState>,
     pub port: Option<String>,
@@ -217,7 +239,16 @@ pub struct App {
     /// Firmware version per (release, board family), read from the downloaded release.
     firmware_versions: BTreeMap<(String, String), Option<String>>,
     last_scan: Option<Instant>,
+    /// A job closed the live connection; reopen it when the jobs are done.
+    resume_live: bool,
+    /// Plugged-in boards waiting to be identified: when to try, and the attempt number.
+    identify: BTreeMap<String, (Instant, u32)>,
+    /// Time a freshly plugged board gets to boot (and udev to set permissions) before it is read.
+    pub identify_delay: Duration,
 }
+
+/// Background identification attempts per plugged-in board before it counts as not MobiFlight.
+const IDENTIFY_ATTEMPTS: u32 = 3;
 
 impl App {
     /// `waker` is called from background threads when a job finishes (request a repaint).
@@ -228,7 +259,8 @@ impl App {
             waker,
             tx,
             rx,
-            tab: Tab::Layout,
+            page: Page::Setup,
+            firmware_open: false,
             ports: vec![],
             port_state: BTreeMap::new(),
             port: None,
@@ -246,6 +278,9 @@ impl App {
             github: None,
             firmware_versions: BTreeMap::new(),
             last_scan: None,
+            resume_live: false,
+            identify: BTreeMap::new(),
+            identify_delay: Duration::from_millis(1500),
         };
         app.downloaded = app.ops.downloaded_releases();
         // The newest download is most likely the version used on Windows.
@@ -278,6 +313,30 @@ impl App {
         if self.busy.is_none() && self.last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             self.scan();
         }
+        self.identify_next();
+    }
+
+    /// Reads the next plugged-in board that is due, without touching the layout being edited.
+    fn identify_next(&mut self) {
+        if self.busy.is_some() || self.confirm.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        let Some((port, attempt)) = self
+            .identify
+            .iter()
+            .find(|(_, (at, _))| *at <= now)
+            .map(|(p, (_, n))| (p.clone(), *n))
+        else {
+            return;
+        };
+        self.identify.remove(&port);
+        // Checking another board doesn't need to interrupt the live test.
+        let keep_live = self.live.as_ref().is_some_and(|l| l.port != port);
+        let p = port.clone();
+        self.run_job(format!("Checking {port}…"), keep_live, move |ops| {
+            Done::Identified(p.clone(), attempt, ops.read(&p))
+        });
     }
 
     /// Waits for the running job to finish and handles it (for tests).
@@ -295,10 +354,16 @@ impl App {
         for p in &ports {
             if !self.ports.iter().any(|o| o.port == p.port) {
                 self.port_state.insert(p.port.clone(), PortState::Unknown);
+                // Only known board USB ids are probed unasked; other serial devices are left alone.
+                if p.board.is_some() {
+                    let at = Instant::now() + self.identify_delay;
+                    self.identify.insert(p.port.clone(), (at, 1));
+                }
             }
         }
         // A replugged board may be a different one.
         self.port_state.retain(|k, _| ports.iter().any(|p| &p.port == k));
+        self.identify.retain(|k, _| ports.iter().any(|p| &p.port == k));
         self.ports = ports;
     }
 
@@ -317,6 +382,11 @@ impl App {
 
     pub fn select_port(&mut self, port: &str) {
         self.port = Some(port.to_string());
+        if matches!(self.port_state.get(port), Some(PortState::Failed(_))) && self.live.is_none() {
+            // It may have been read while still booting: try again now.
+            self.identify
+                .insert(port.to_string(), (Instant::now(), IDENTIFY_ATTEMPTS));
+        }
         let unread = matches!(self.port_state.get(port), None | Some(PortState::Unknown));
         let has_doc_for_it = self
             .doc
@@ -385,7 +455,7 @@ impl App {
     fn set_doc(&mut self, doc: Doc) {
         self.doc = Some(doc);
         self.device = None;
-        self.tab = Tab::Layout;
+        self.page = Page::Setup;
     }
 
     /// The user answered the open question.
@@ -402,12 +472,18 @@ impl App {
     }
 
     fn run(&mut self, label: String, job: impl FnOnce(&dyn Ops) -> Done + Send + 'static) {
+        self.run_job(label, false, job);
+    }
+
+    /// `keep_live`: the job uses a different port, so the live test can stay connected.
+    fn run_job(&mut self, label: String, keep_live: bool, job: impl FnOnce(&dyn Ops) -> Done + Send + 'static) {
         if let Some(b) = &self.busy {
             self.error(format!("wait for “{b}” to finish"));
             return;
         }
         // Each job opens the port itself, so the live test must let go of it first.
-        let settle = self.live.take().is_some();
+        let settle = !keep_live && self.live.take().is_some();
+        self.resume_live |= settle;
         self.busy = Some(label);
         let (ops, tx, waker) = (self.ops.clone(), self.tx.clone(), self.waker.clone());
         std::thread::spawn(move || {
@@ -421,8 +497,18 @@ impl App {
 
     fn finish(&mut self, done: Done) {
         self.busy = None;
+        self.handle(done);
+        // Follow-up jobs (a read after flashing) run first; then the test connection comes back.
+        if self.resume_live && self.busy.is_none() && self.confirm.is_none() && self.live.is_none() {
+            self.resume_live = false;
+            self.connect_live();
+        }
+    }
+
+    fn handle(&mut self, done: Done) {
         match done {
             Done::Read(port, Ok((info, cfg))) => {
+                self.identify.remove(&port);
                 self.info(format!(
                     "read {} '{}' (fw {}) on {port}: {} devices",
                     info.kind,
@@ -436,6 +522,7 @@ impl App {
                 self.set_doc(doc);
                 self.update_flash_default();
             }
+            Done::Identified(port, attempt, result) => self.identified(port, attempt, result),
             Done::Read(port, Err(e)) => {
                 let msg = format!("{e:#}");
                 self.error(msg.clone());
@@ -499,11 +586,50 @@ impl App {
                     activity: BTreeMap::new(),
                     lit: BTreeSet::new(),
                     brightness: BTreeMap::new(),
+                    recent: BTreeMap::new(),
                 });
             }
             Done::Connected(port, Err(e)) => {
                 self.error(format!("{e:#}"));
                 self.port_state.insert(port, PortState::Failed(format!("{e:#}")));
+            }
+        }
+    }
+
+    fn identified(&mut self, port: String, attempt: u32, result: Result<(BoardInfo, BoardConfig)>) {
+        if !self.ports.iter().any(|p| p.port == port) {
+            return; // unplugged again meanwhile
+        }
+        match result {
+            Ok((info, cfg)) => {
+                self.info(format!(
+                    "found {} '{}' (fw {}) on {port}",
+                    info.kind, info.name, info.version
+                ));
+                self.port_state.insert(port.clone(), PortState::Board(info));
+                match &mut self.doc {
+                    // Nothing being edited: show this board's layout, as at start-up.
+                    None if self.port.as_ref().is_none_or(|p| *p == port) => {
+                        self.port = Some(port.clone());
+                        let mut doc = Doc::new(cfg.clone());
+                        doc.board = Some((port, cfg));
+                        self.set_doc(doc);
+                    }
+                    // The edited layout came from this port: refresh what the board has stored,
+                    // so "not written yet" and the control test stay truthful.
+                    Some(d) if d.board.as_ref().is_some_and(|(p, _)| *p == port) => d.board = Some((port, cfg)),
+                    _ => {}
+                }
+                self.update_flash_default();
+            }
+            Err(_) if attempt < IDENTIFY_ATTEMPTS => {
+                let at = Instant::now() + self.identify_delay;
+                self.identify.insert(port, (at, attempt + 1));
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                self.error(format!("{port}: {msg}"));
+                self.port_state.insert(port, PortState::Failed(msg));
             }
         }
     }
@@ -663,6 +789,7 @@ impl App {
     }
 
     pub fn disconnect_live(&mut self) {
+        self.resume_live = false;
         if let Some(l) = self.live.take() {
             self.info(format!("disconnected from {}", l.port));
         }
@@ -680,8 +807,14 @@ impl App {
                         InputKind::Encoder
                     };
                     let device = key.split(':').next().unwrap_or(key).to_string();
+                    let name = bench::event_name(kind, *event).unwrap_or("?");
+                    let recent = live.recent.entry(device.clone()).or_default();
+                    recent.push_back(name.to_string());
+                    if recent.len() > MAX_RECENT {
+                        recent.pop_front();
+                    }
                     live.activity.insert(device, Instant::now());
-                    format!("{key}  {}", bench::event_name(kind, *event).unwrap_or("?"))
+                    format!("{key}  {name}")
                 }
                 BoardEvent::Debug { text, .. } => format!("debug: {text}"),
                 BoardEvent::Disconnected { .. } => {
@@ -698,6 +831,37 @@ impl App {
             let port = live.port.clone();
             self.live = None;
             self.error(format!("{port} disconnected"));
+            // If it was only replugged, the port may never leave the list: check it again.
+            self.port_state.insert(port.clone(), PortState::Unknown);
+            self.identify.insert(port, (Instant::now() + self.identify_delay, 1));
+        }
+    }
+
+    /// Whether the selected control can be tested: it must be stored on the selected board
+    /// exactly as it is in the editor.
+    pub fn device_test(&self) -> Option<DeviceTest> {
+        let doc = self.doc.as_ref()?;
+        let dev = doc.cfg.devices.get(self.device?)?;
+        let un = |why: &str| Some(DeviceTest::Unavailable(why.into()));
+        if NewKind::of(dev).is_none() {
+            return un("mfx can't test this control type.");
+        }
+        let (port, stored) = match &doc.board {
+            Some((port, cfg)) if self.port.as_ref() == Some(port) => (port, cfg),
+            _ => return un("Read this board, or write the layout to it, to test controls."),
+        };
+        if !stored.devices.contains(dev) {
+            return un("Write to board first: the board doesn't have this control as shown.");
+        }
+        let Some(live) = self.live.as_ref().filter(|l| l.port == *port) else {
+            return Some(DeviceTest::NotConnected);
+        };
+        match live.board.info().devices.iter().find(|d| d.name == dev.name()) {
+            Some(d) => Some(DeviceTest::Ready {
+                name: d.name.clone(),
+                kind: d.kind,
+            }),
+            None => un("The connected board doesn't report this control. Reconnect to refresh."),
         }
     }
 
@@ -804,10 +968,16 @@ mod tests {
         sent: Arc<Mutex<Vec<String>>>,
         events: Mutex<Option<Sender<BoardEvent>>>,
         downloaded: Mutex<Vec<String>>,
+        unplugged: Mutex<bool>,
+        /// The next this many reads fail (a board still booting).
+        fail_reads: Mutex<u32>,
     }
 
     impl Ops for Fake {
         fn discover(&self) -> Vec<PortCandidate> {
+            if *self.unplugged.lock().unwrap() {
+                return vec![];
+            }
             vec![PortCandidate {
                 port: "/dev/ttyUSB0".into(),
                 description: "USB 0403:6001".into(),
@@ -815,6 +985,11 @@ mod tests {
             }]
         }
         fn read(&self, _: &str) -> Result<(BoardInfo, BoardConfig)> {
+            let mut fail = self.fail_reads.lock().unwrap();
+            if *fail > 0 {
+                *fail -= 1;
+                return Err(anyhow!("no answer"));
+            }
             let cfg = self.stored.lock().unwrap().clone();
             let cfg = cfg.unwrap_or_else(|| BoardConfig::from_wire("MobiFlight Nano", "adf", WIRE).unwrap());
             Ok((info(), cfg))
@@ -1041,6 +1216,144 @@ mod tests {
         app.replace(Replace::ReadBoard("/dev/ttyUSB0".into()));
         assert!(app.live.is_none());
         app.wait();
+        app.wait();
         assert!(app.busy.is_none());
+        assert!(app.live.is_some(), "the test connection comes back after the job");
+    }
+
+    fn select(app: &mut App, name: &str) {
+        app.device = app
+            .doc
+            .as_ref()
+            .unwrap()
+            .cfg
+            .devices
+            .iter()
+            .position(|d| d.name() == name);
+    }
+
+    #[test]
+    fn selected_control_is_testable_once_on_the_board() {
+        let (mut app, fake) = app();
+        select(&mut app, "xrf");
+        assert_eq!(app.device_test(), Some(DeviceTest::NotConnected));
+        app.connect_live();
+        app.wait();
+        assert_eq!(
+            app.device_test(),
+            Some(DeviceTest::Ready {
+                name: "xrf".into(),
+                kind: Kind::Button
+            })
+        );
+        let tx = fake.events.lock().unwrap().clone().unwrap();
+        for event in [0, 1] {
+            tx.send(BoardEvent::Button {
+                board: 0,
+                key: "xrf".into(),
+                event,
+            })
+            .unwrap();
+        }
+        app.tick();
+        assert_eq!(app.live.as_ref().unwrap().recent["xrf"], ["onPress", "onRelease"]);
+
+        // Edited but not written: no test.
+        let i = app.device.unwrap();
+        if let crate::board::mfmc::ConfigDevice::Button { pin, .. } = &mut app.doc.as_mut().unwrap().cfg.devices[i] {
+            *pin = 17;
+        }
+        assert!(matches!(app.device_test(), Some(DeviceTest::Unavailable(_))));
+
+        // Writing closes the test connection and reopens it afterwards.
+        app.request_write();
+        app.answer(true);
+        assert!(app.live.is_none());
+        app.wait();
+        assert!(app.busy.is_some(), "reconnecting");
+        app.wait();
+        assert!(app.live.is_some());
+        assert!(matches!(app.device_test(), Some(DeviceTest::Ready { .. })));
+    }
+
+    #[test]
+    fn unsupported_or_unread_controls_cannot_be_tested() {
+        let (mut app, _) = app();
+        app.replace(Replace::New("nano".into()));
+        app.add_device(NewKind::Button);
+        assert!(matches!(app.device_test(), Some(DeviceTest::Unavailable(_))));
+        app.device = None;
+        assert_eq!(app.device_test(), None);
+    }
+
+    #[test]
+    fn disconnecting_stays_disconnected_after_jobs() {
+        let (mut app, _) = app();
+        app.connect_live();
+        app.wait();
+        app.disconnect_live();
+        app.replace(Replace::ReadBoard("/dev/ttyUSB0".into()));
+        app.wait();
+        assert!(app.busy.is_none() && app.live.is_none());
+    }
+
+    fn replug(app: &mut App, fake: &Fake, failing_reads: u32) {
+        app.identify_delay = Duration::ZERO;
+        *fake.unplugged.lock().unwrap() = true;
+        app.scan();
+        assert!(app.ports.is_empty() && app.port_state.is_empty());
+        *fake.fail_reads.lock().unwrap() = failing_reads;
+        *fake.unplugged.lock().unwrap() = false;
+        app.scan();
+        assert!(matches!(app.port_state["/dev/ttyUSB0"], PortState::Unknown));
+    }
+
+    /// Lets queued identifications run until nothing is left to do.
+    fn settle(app: &mut App) {
+        for _ in 0..10 {
+            app.tick();
+            app.wait();
+        }
+    }
+
+    #[test]
+    fn replugged_board_is_recognised_and_the_edit_kept() {
+        let (mut app, fake) = app();
+        app.doc.as_mut().unwrap().cfg.module_name = "edited".into();
+        // The first read hits the board while it is still booting.
+        replug(&mut app, &fake, 1);
+        settle(&mut app);
+        assert_eq!(app.selected_info().unwrap().name, "adf");
+        let doc = app.doc.as_ref().unwrap();
+        assert_eq!(doc.cfg.module_name, "edited");
+        assert!(doc.differs_from_board());
+        assert!(app.write_blocker().is_none());
+    }
+
+    #[test]
+    fn silent_board_is_marked_and_clicking_it_retries() {
+        let (mut app, fake) = app();
+        replug(&mut app, &fake, 100);
+        settle(&mut app);
+        assert!(matches!(app.port_state["/dev/ttyUSB0"], PortState::Failed(_)));
+        *fake.fail_reads.lock().unwrap() = 0;
+        app.select_port("/dev/ttyUSB0");
+        settle(&mut app);
+        assert!(app.selected_info().is_some());
+    }
+
+    #[test]
+    fn board_lost_during_the_live_test_is_checked_again() {
+        let (mut app, fake) = app();
+        app.identify_delay = Duration::ZERO;
+        app.connect_live();
+        app.wait();
+        let tx = fake.events.lock().unwrap().clone().unwrap();
+        tx.send(BoardEvent::Disconnected { board: 0 }).unwrap();
+        app.tick();
+        assert!(app.live.is_none());
+        settle(&mut app);
+        assert!(app.selected_info().is_some());
+        assert!(app.live.is_none(), "an unplugged board isn't reconnected unasked");
     }
 }
