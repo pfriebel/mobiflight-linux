@@ -9,7 +9,8 @@ use crate::board::flash::{self, FlashOpts, Release};
 use crate::board::mfmc::{BoardConfig, ConfigDevice};
 use crate::board::{bench, layout, Board, BoardApi, BoardEvent, BoardInfo};
 use crate::config::InputKind;
-use anyhow::{anyhow, Result};
+use crate::xplane::{self, Lists, PathKind};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -17,7 +18,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod assign;
+mod picker;
 pub use assign::{InputRow, InputView, ProjectDoc, ProjectReplace};
+pub use picker::{ListsState, Picker, Scope, Suggestion, MAX_HITS};
 
 /// Hardware and filesystem side effects, so the state can be tested without a board.
 pub trait Ops: Send + Sync + 'static {
@@ -37,6 +40,16 @@ pub trait Ops: Send + Sync + 'static {
     /// The project file that was open last time, if remembered.
     fn last_project(&self) -> Option<PathBuf>;
     fn set_last_project(&self, path: &Path);
+    /// The X-Plane command/dataref lists kept by mfx.
+    fn load_lists(&self) -> Result<Lists>;
+    /// Downloads HubHop's X-Plane presets, then loads all lists.
+    fn fetch_hubhop(&self) -> Result<Lists>;
+    /// Takes copies of X-Plane's Commands.txt / DataRefs.txt, then loads all lists.
+    /// Returns a line per file imported.
+    fn import_lists(&self, files: &[PathBuf]) -> Result<(Vec<String>, Lists)>;
+    /// Aircraft group the picker last showed for a project file.
+    fn project_aircraft(&self, project: &Path) -> Option<String>;
+    fn set_project_aircraft(&self, project: &Path, aircraft: &str);
 }
 
 /// Where mfx remembers small settings (`$XDG_CONFIG_HOME/mfx` or `~/.config/mfx`).
@@ -94,6 +107,48 @@ impl Ops for Hardware {
         if let Some(dir) = config_dir() {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join("last-project"), path.to_string_lossy().as_bytes());
+        }
+    }
+    fn load_lists(&self) -> Result<Lists> {
+        xplane::load(&xplane::lists_dir())
+    }
+    fn fetch_hubhop(&self) -> Result<Lists> {
+        let out = std::process::Command::new("curl")
+            .args(["-fsSL", "-A", "mfx", xplane::HUBHOP_URL])
+            .output()
+            .context("cannot run curl")?;
+        if !out.status.success() {
+            bail!("download failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        let dir = xplane::lists_dir();
+        xplane::store_hubhop(&dir, &String::from_utf8_lossy(&out.stdout))?;
+        xplane::load(&dir)
+    }
+    fn import_lists(&self, files: &[PathBuf]) -> Result<(Vec<String>, Lists)> {
+        let dir = xplane::lists_dir();
+        let mut msgs = vec![];
+        for f in files {
+            let (name, n) = xplane::import(&dir, f)?;
+            msgs.push(format!("imported {name}: {n} paths"));
+        }
+        Ok((msgs, xplane::load(&dir)?))
+    }
+    fn project_aircraft(&self, project: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(config_dir()?.join("project-aircraft.json")).ok()?;
+        let map: BTreeMap<String, String> = serde_json::from_str(&text).ok()?;
+        map.get(&*project.to_string_lossy()).cloned()
+    }
+    fn set_project_aircraft(&self, project: &Path, aircraft: &str) {
+        let Some(dir) = config_dir() else { return };
+        let file = dir.join("project-aircraft.json");
+        let mut map: BTreeMap<String, String> = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        map.insert(project.to_string_lossy().into_owned(), aircraft.to_string());
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(text) = serde_json::to_string_pretty(&map) {
+            let _ = std::fs::write(file, text);
         }
     }
 }
@@ -237,6 +292,8 @@ enum Done {
     Fetched(String, Result<PathBuf>),
     Releases(Result<Vec<Release>>),
     Connected(String, Result<(Arc<dyn BoardApi>, Receiver<BoardEvent>)>),
+    /// X-Plane lists loaded (after a download or import), with lines to log.
+    Lists(Result<Lists>, Vec<String>),
 }
 
 pub struct App {
@@ -278,6 +335,14 @@ pub struct App {
     pub identify_delay: Duration,
     /// Selected control while it was testable, to notice an edit that makes it untestable.
     testable: Option<usize>,
+    /// Project items riding along with the control whose name is being typed:
+    /// (device index, its current name, item GUIDs).
+    pub(super) renaming: Option<(usize, String, Vec<String>)>,
+    /// X-Plane commands and datarefs to pick from.
+    pub lists: ListsState,
+    pub picker: Option<Picker>,
+    /// Last suggestions: text, kind, result.
+    suggest_cache: Option<(String, PathKind, Vec<Suggestion>)>,
 }
 
 /// Background identification attempts per plugged-in board before it counts as not MobiFlight.
@@ -317,6 +382,10 @@ impl App {
             identify: BTreeMap::new(),
             identify_delay: Duration::from_millis(1500),
             testable: None,
+            renaming: None,
+            lists: ListsState::NotLoaded,
+            picker: None,
+            suggest_cache: None,
         };
         app.downloaded = app.ops.downloaded_releases();
         // The newest download is most likely the version used on Windows.
@@ -585,6 +654,7 @@ impl App {
                 self.update_flash_default();
             }
             Done::Identified(port, attempt, result) => self.identified(port, attempt, result),
+            Done::Lists(r, msgs) => self.lists_done(r, msgs),
             Done::Read(port, Err(e)) => {
                 let msg = format!("{e:#}");
                 self.error(msg.clone());
@@ -991,6 +1061,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::board::device::parse_config;
     use std::sync::Mutex;
 
@@ -1045,6 +1116,9 @@ mod tests {
         /// The next this many reads fail (a board still booting).
         fail_reads: Mutex<u32>,
         last_project: Mutex<Option<PathBuf>>,
+        /// The HubHop list has been "downloaded".
+        hubhop: Mutex<bool>,
+        aircraft: Mutex<BTreeMap<PathBuf, String>>,
     }
 
     impl Ops for Fake {
@@ -1113,7 +1187,47 @@ mod tests {
         fn set_last_project(&self, path: &Path) {
             *self.last_project.lock().unwrap() = Some(path.to_path_buf());
         }
+        fn load_lists(&self) -> Result<Lists> {
+            let mut l = Lists::default();
+            if *self.hubhop.lock().unwrap() {
+                l.catalog.add_hubhop(HUBHOP)?;
+            }
+            Ok(l)
+        }
+        fn fetch_hubhop(&self) -> Result<Lists> {
+            *self.hubhop.lock().unwrap() = true;
+            self.load_lists()
+        }
+        fn import_lists(&self, files: &[PathBuf]) -> Result<(Vec<String>, Lists)> {
+            let mut l = self.load_lists()?;
+            l.catalog.add_datarefs_txt(DATAREFS);
+            Ok((files.iter().map(|f| format!("imported {}", f.display())).collect(), l))
+        }
+        fn project_aircraft(&self, project: &Path) -> Option<String> {
+            self.aircraft.lock().unwrap().get(project).cloned()
+        }
+        fn set_project_aircraft(&self, project: &Path, aircraft: &str) {
+            self.aircraft
+                .lock()
+                .unwrap()
+                .insert(project.to_path_buf(), aircraft.to_string());
+        }
     }
+
+    const HUBHOP: &str = r#"[
+      {"vendor":"Laminar Research","aircraft":"Generic","system":"Lights","label":"Landing Lights On",
+       "code":"sim/lights/landing_lights_on","presetType":"Input","codeType":"Command"},
+      {"vendor":"Laminar Research","aircraft":"King Air C90","system":"Avionics","label":"EFIS FD Power Toggle",
+       "code":"laminar/c90/avionics/switch/fd","presetType":"Input","codeType":"Command"},
+      {"vendor":"Laminar Research","aircraft":"King Air C90","system":"Lights","label":"Landing light left",
+       "code":"laminar/c90/lights/landing_left","presetType":"Input","codeType":"Command"},
+      {"vendor":"Toliss","aircraft":"Airbus A319","system":"Overhead","label":"Strobe",
+       "code":"toliss_airbus/lightcommands/StrobeLightUp","presetType":"Input","codeType":"Command"}
+    ]"#;
+
+    const DATAREFS: &str = "2 1200 header\n\
+        sim/cockpit2/switches/landing_lights_on\tint\ty\tboolean\tLanding lights\n\
+        sim/cockpit2/switches/panel_brightness_ratio\tfloat[4]\ty\tratio\tPanel brightness\n";
 
     fn app() -> (App, Arc<Fake>) {
         let fake = Arc::new(Fake::default());
@@ -1568,11 +1682,32 @@ mod tests {
         assert_eq!(app.project.as_ref().unwrap().project.name, "B737");
     }
 
+    /// Types a new name into a control, the way the Board Setup name field does.
+    fn type_name(app: &mut App, i: usize, to: &str) {
+        let ConfigDevice::Button { name, .. } = &mut app.doc.as_mut().unwrap().cfg.devices[i] else {
+            panic!("not a button")
+        };
+        let from = std::mem::replace(name, to.into());
+        app.control_renamed(i, &from, to);
+    }
+
+    fn action_of(app: &App, device: &str) -> Option<String> {
+        let p = &app.project.as_ref().unwrap().project;
+        let i = crate::config::author::find_button(p, "SN-1", device)?;
+        match &p.items[i].kind {
+            crate::config::ItemKind::Input(inp) => inp.actions.get("onPress").map(|a| a.path.clone()),
+            _ => None,
+        }
+    }
+
     #[test]
-    fn renamed_control_leaves_an_orphan_to_reassign() {
+    fn renamed_control_keeps_its_assignment() {
         let (mut app, _) = app();
         app.new_project("A320");
         app.set_button_event("xrf", "onPress", Some(press("sim/a")));
+        app.set_button_event("Encoder", "onPress", Some(press("sim/enc")));
+        app.input = Some("xrf".into());
+        // Typed one key at a time, passing over the name of another control.
         let i = app
             .doc
             .as_ref()
@@ -1580,14 +1715,162 @@ mod tests {
             .cfg
             .devices
             .iter()
-            .position(|d| d.name() == "xrf")
-            .unwrap();
-        if let ConfigDevice::Button { name, .. } = &mut app.doc.as_mut().unwrap().cfg.devices[i] {
+            .position(|d| d.name() == "xrf");
+        for to in ["xr", "x", "", "E", "Encoder", "Encoder2"] {
+            type_name(&mut app, i.unwrap(), to);
+        }
+        let v = app.input_view().unwrap();
+        assert!(v.orphans.is_empty());
+        assert!(!row(&v, "Encoder2").on_board, "renamed but not written yet");
+        assert_eq!(action_of(&app, "Encoder2").as_deref(), Some("sim/a"));
+        assert_eq!(
+            action_of(&app, "Encoder").as_deref(),
+            Some("sim/enc"),
+            "other control untouched"
+        );
+        assert_eq!(app.input.as_deref(), Some("Encoder2"), "selection follows");
+        let p = &app.project.as_ref().unwrap().project;
+        let i = crate::config::author::find_button(p, "SN-1", "Encoder2").unwrap();
+        assert_eq!(p.items[i].name, "Encoder2", "item named after the control follows too");
+    }
+
+    fn picker_paths(app: &mut App) -> Vec<String> {
+        app.refresh_picker();
+        app.picker.as_ref().unwrap().hits.clone()
+    }
+
+    #[test]
+    fn picker_needs_lists_and_offers_project_paths() {
+        let (mut app, fake) = app();
+        app.new_project("B90");
+        app.set_button_event("xrf", "onPress", Some(press("my/plugin/cmd")));
+        app.open_picker("xrf", "onRelease", PathKind::Command);
+        app.wait();
+        assert!(app.lists().unwrap().catalog.is_empty(), "nothing downloaded yet");
+        assert_eq!(app.picker.as_ref().unwrap().scope, Scope::All);
+        assert_eq!(
+            picker_paths(&mut app),
+            ["my/plugin/cmd"],
+            "project paths without any list"
+        );
+
+        app.fetch_hubhop();
+        app.wait();
+        assert!(*fake.hubhop.lock().unwrap());
+        assert_eq!(picker_paths(&mut app).len(), 4);
+        app.set_picker_scope(Scope::Project);
+        assert_eq!(
+            picker_paths(&mut app),
+            ["my/plugin/cmd"],
+            "unknown project paths still offered"
+        );
+    }
+
+    #[test]
+    fn picker_opens_on_the_projects_aircraft_and_remembers_it() {
+        let (mut app, fake) = app();
+        *fake.hubhop.lock().unwrap() = true;
+        let file = temp_project();
+        app.new_project_at(&file);
+        app.set_button_event("xrf", "onPress", Some(press("laminar/c90/avionics/switch/fd")));
+        app.open_picker("xrf", "onRelease", PathKind::Command);
+        app.wait();
+        let c90 = "Laminar Research · King Air C90".to_string();
+        assert_eq!(
+            app.picker.as_ref().unwrap().scope,
+            Scope::Aircraft(c90.clone()),
+            "guessed"
+        );
+        // The aircraft plus generic paths; not the ToLiss ones.
+        assert_eq!(
+            picker_paths(&mut app),
+            [
+                "laminar/c90/avionics/switch/fd",
+                "laminar/c90/lights/landing_left",
+                "sim/lights/landing_lights_on"
+            ]
+        );
+        app.picker.as_mut().unwrap().text = "landing".into();
+        assert_eq!(picker_paths(&mut app).len(), 2);
+        app.picker.as_mut().unwrap().with_generic = false;
+        assert_eq!(picker_paths(&mut app), ["laminar/c90/lights/landing_left"]);
+
+        let toliss = "Toliss · Airbus A319".to_string();
+        app.set_picker_scope(Scope::System(toliss.clone(), "Overhead".into()));
+        app.picker.as_mut().unwrap().text.clear();
+        assert_eq!(picker_paths(&mut app), ["toliss_airbus/lightcommands/StrobeLightUp"]);
+        assert_eq!(
+            fake.aircraft.lock().unwrap()[&file],
+            toliss,
+            "remembered for the project"
+        );
+        app.close_picker();
+        app.open_picker("xrf", "onRelease", PathKind::Command);
+        assert_eq!(app.picker.as_ref().unwrap().scope, Scope::Aircraft(toliss));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn picking_sets_the_event_with_array_index() {
+        let (mut app, _) = app();
+        app.new_project("B90");
+        app.import_xplane_lists(vec!["DataRefs.txt".into()]);
+        app.wait();
+        app.open_picker("xrf", "onPress", PathKind::Dataref);
+        app.picker.as_mut().unwrap().text = "panel".into();
+        assert_eq!(picker_paths(&mut app), ["sim/cockpit2/switches/panel_brightness_ratio"]);
+        let p = app.picker.as_mut().unwrap();
+        p.chosen = Some("sim/cockpit2/switches/panel_brightness_ratio".into());
+        p.index = 2;
+        app.pick();
+        assert!(app.picker.is_none());
+        let a = app.button_action("xrf", "onPress").unwrap();
+        assert_eq!(
+            (a.command, a.path.as_str(), a.expression.as_str()),
+            (false, "sim/cockpit2/switches/panel_brightness_ratio[2]", "1")
+        );
+        // Choosing a command for the same event turns it into a command event.
+        app.set_path("xrf", "onPress", PathKind::Command, "sim/lights/landing_lights_on");
+        let a = app.button_action("xrf", "onPress").unwrap();
+        assert!(a.command && a.expression == "$");
+        assert_eq!(
+            app.path_known("sim/cockpit2/switches/panel_brightness_ratio[3]"),
+            Some(true)
+        );
+        assert_eq!(app.path_known("sim/nope"), Some(false));
+    }
+
+    #[test]
+    fn suggestions_follow_the_typed_text() {
+        let (mut app, fake) = app();
+        *fake.hubhop.lock().unwrap() = true;
+        app.new_project("B90");
+        assert!(
+            app.suggestions("landing", PathKind::Command).is_empty(),
+            "lists not loaded"
+        );
+        app.ensure_lists();
+        app.wait();
+        let s = app.suggestions("landing", PathKind::Command);
+        let labels: Vec<_> = s.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["Landing light left", "Landing Lights On"]);
+        assert!(app.suggestions("l", PathKind::Command).is_empty(), "too short");
+        assert!(app.suggestions("landing", PathKind::Dataref).is_empty());
+    }
+
+    #[test]
+    fn orphans_can_be_reassigned() {
+        let (mut app, _) = app();
+        app.new_project("A320");
+        app.set_button_event("xrf", "onPress", Some(press("sim/a")));
+        // Renamed without the project open in mfx (e.g. by another tool).
+        let d = app.doc.as_mut().unwrap();
+        let i = d.cfg.devices.iter().position(|d| d.name() == "xrf").unwrap();
+        if let ConfigDevice::Button { name, .. } = &mut d.cfg.devices[i] {
             *name = "btnAp".into();
         }
         let v = app.input_view().unwrap();
         assert_eq!(v.orphans.len(), 1);
-        assert!(!row(&v, "btnAp").on_board, "renamed but not written yet");
         app.reassign_item(v.orphans[0], "btnAp");
         let v = app.input_view().unwrap();
         assert!(v.orphans.is_empty());

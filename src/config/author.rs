@@ -247,6 +247,68 @@ pub fn reassign(project: &mut Project, idx: usize, device: &str) {
     }
 }
 
+/// Where an item names its board control: the input key (`device` or `device:channel`)
+/// or the output's pin / module name.
+fn control_slot(it: &mut Item) -> Option<&mut String> {
+    match &mut it.kind {
+        ItemKind::Input(i) => Some(&mut i.key),
+        ItemKind::Output(o) => match &mut o.display {
+            Display::Pin { pin, .. } => Some(pin),
+            Display::Led { address, .. } | Display::Lcd { address, .. } => Some(address),
+            Display::None => None,
+        },
+        ItemKind::Unsupported { .. } => None,
+    }
+}
+
+/// The control part of an input key or output target (without `:channel`).
+fn control_of(key: &str) -> &str {
+    key.split_once(':').map_or(key, |(d, _)| d)
+}
+
+/// GUIDs of the items of the board with this serial that use control `device`.
+pub fn items_using(project: &Project, serial: &str, device: &str) -> Vec<String> {
+    items_for_board(project, serial)
+        .filter(|(_, it)| {
+            let key = match &it.kind {
+                ItemKind::Input(i) => &i.key,
+                ItemKind::Output(o) => match &o.display {
+                    Display::Pin { pin, .. } => pin,
+                    Display::Led { address, .. } | Display::Lcd { address, .. } => address,
+                    Display::None => return false,
+                },
+                ItemKind::Unsupported { .. } => return false,
+            };
+            control_of(key) == device
+        })
+        .map(|(_, it)| it.guid.clone())
+        .collect()
+}
+
+/// Points the items with these GUIDs at control `device` (after the control was renamed
+/// in the layout), keeping any `:channel`. An item still named after its old control is
+/// renamed too. Returns how many items changed.
+pub fn retarget(project: &mut Project, guids: &[String], device: &str) -> usize {
+    let mut n = 0;
+    for it in project.items.iter_mut().filter(|it| guids.contains(&it.guid)) {
+        let name = it.name.clone();
+        let Some(key) = control_slot(it) else { continue };
+        let old = control_of(key).to_string();
+        if old == device {
+            continue;
+        }
+        *key = match key.split_once(':') {
+            Some((_, channel)) => format!("{device}:{channel}"),
+            None => device.to_string(),
+        };
+        if name == old {
+            it.name = device.to_string();
+        }
+        n += 1;
+    }
+    n
+}
+
 /// Moves every item of the board `from_serial` to another board (for example after the
 /// board got a new serial number). Returns how many moved.
 pub fn move_board_items(project: &mut Project, from_serial: &str, board_name: &str, serial: &str) -> usize {
@@ -309,6 +371,33 @@ mod tests {
         assert!(back.warnings.is_empty(), "{:?}", back.warnings);
         assert_eq!(back.project.items.len(), 2);
         assert_eq!(back.project.items[0].controller, "Board/ SN-1");
+    }
+
+    #[test]
+    fn renamed_control_keeps_its_items() {
+        let mut p = Project::new("t");
+        set_button_event(&mut p, "Board", "SN-1", "xrf", "onPress", Some(cmd("sim/a")));
+        set_button_event(&mut p, "Other", "SN-2", "xrf", "onPress", Some(cmd("sim/b")));
+        let t = parse_target(None, false, Some("MAX1:2"), &[0]).unwrap();
+        p.items.push(output_item("Alt", "Board/ SN-1", "sim/alt", t, None));
+        p.items
+            .push(input_item("Mux", "Board/ SN-1", "xrf:3", false, &["onPress=cmd:sim/c".into()]).unwrap());
+
+        let xrf = items_using(&p, "SN-1", "xrf");
+        assert_eq!(retarget(&mut p, &xrf, "btnAp"), 2);
+        let max = items_using(&p, "SN-1", "MAX1");
+        assert_eq!(retarget(&mut p, &max, "Seg"), 1);
+        let back = crate::config::import_mfproj(&p.to_mfproj().to_string())
+            .unwrap()
+            .project;
+        let i = find_button(&back, "SN-1", "btnAp").expect("item follows the rename");
+        assert_eq!(back.items[i].name, "btnAp");
+        assert_eq!(actions(&back, i), [("onPress".to_string(), "sim/a".to_string())]);
+        assert!(find_button(&back, "SN-2", "xrf").is_some(), "other board untouched");
+        assert!(matches!(&back.items[2].kind, ItemKind::Output(o)
+            if matches!(&o.display, Display::Led { address, .. } if address == "Seg")));
+        assert!(matches!(&back.items[3].kind, ItemKind::Input(i) if i.key == "btnAp:3"));
+        assert_eq!(back.items[3].name, "Mux", "custom item names are kept");
     }
 
     fn cmd(path: &str) -> Action {

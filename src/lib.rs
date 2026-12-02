@@ -8,3 +8,4 @@
 pub mod board;
 pub mod config;
 pub mod ui;
+pub mod xplane;

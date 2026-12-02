@@ -29,6 +29,7 @@ simulator; MobiFlight Connector on Windows does that with the boards and files m
 | `config::mcc` | legacy `.mcc` (XML) import |
 | `config::expr` | MobiFlight-compatible expression evaluator (transforms, comparisons) |
 | `config::author` | build items from CLI arguments (`add-output`, `add-input`) |
+| `xplane` | catalog of X-Plane commands and datarefs (HubHop presets, X-Plane's `Commands.txt` / `DataRefs.txt`): parsing, merging by path, aircraft/system groups, search; lists kept in the user cache folder (`dirs`) under `mfx/xplane` |
 | `ui::gui` | board GUI (egui). `state::App` holds all logic and runs serial jobs on background threads through the `Ops` trait; `mod.rs` only draws it and collects `Action`s |
 | `ui::tui` | terminal project editor (`Editor` holds the state; `run` draws it and handles keys) |
 
@@ -74,6 +75,20 @@ whose control is gone (orphans), and the other boards in the project. New items 
 written the way MobiFlight writes them (no empty lists, inputs without
 `DeviceType`/`DeviceName`, same key order), checked against the ToLiss fixture. The last
 saved or opened project path is kept in `$XDG_CONFIG_HOME/mfx/last-project`.
+Renaming a control in the layout retargets its items (`author::items_using` / `retarget`):
+the items are picked when the rename starts and carried through every keystroke, so
+typing past another control's name doesn't take that control's items.
+
+### Command / dataref picker
+`state/picker.rs` drives the picker window and the suggestions under a path field; the
+catalog and `search` live in `xplane` so other front ends can use them. Lists load in a
+background job when the Inputs page first shows. HubHop is fetched from the URL MobiFlight
+Connector uses (`xplane::HUBHOP_URL`); the download (curl) is done by the GUI's `Hardware`
+ops, and `xplane::store_hubhop` keeps it only if it parses. Imported X-Plane
+files are told apart by content. The picker opens on the aircraft remembered for the
+project (`$XDG_CONFIG_HOME/mfx/project-aircraft.json`, never in the `.mfproj`), else the
+HubHop aircraft most of the project's paths belong to. "Set dataref" hides datarefs known
+to be read-only; array datarefs ask for the element.
 
 ## Testing
 Unit tests sit in each module. Board code is tested with in-memory serial streams, bench

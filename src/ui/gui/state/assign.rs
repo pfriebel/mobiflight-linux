@@ -262,6 +262,42 @@ impl App {
         author::set_button_event(&mut d.project, &name, &serial, device, event, action);
     }
 
+    /// Control `device` of the layout was renamed from `old` to `new` (called for every
+    /// keystroke): the project items that used it follow, so their actions are kept.
+    /// The items are picked when the rename starts and carried through every
+    /// intermediate name, so passing over another control's name doesn't grab its items.
+    pub fn control_renamed(&mut self, device: usize, old: &str, new: &str) {
+        if self.input.as_deref() == Some(old) {
+            self.input = Some(new.to_string());
+        }
+        let Some((_, serial)) = self.board_identity() else {
+            return;
+        };
+        let shared = self.doc.as_ref().is_some_and(|d| {
+            d.cfg
+                .devices
+                .iter()
+                .enumerate()
+                .any(|(j, dev)| j != device && dev.name() == old)
+        });
+        let Some(d) = &mut self.project else { return };
+        let mut items = match self.renaming.take() {
+            Some((i, name, items)) if i == device && name == old => items,
+            _ => Vec::new(),
+        };
+        // Items of this name (at the start, or made since): only while no other control has
+        // it, as they could be that control's.
+        if !shared {
+            for g in author::items_using(&d.project, &serial, old) {
+                if !items.contains(&g) {
+                    items.push(g);
+                }
+            }
+        }
+        author::retarget(&mut d.project, &items, new);
+        self.renaming = Some((device, new.to_string(), items));
+    }
+
     pub fn rename_item(&mut self, idx: usize, name: &str) {
         if let Some(it) = self.project.as_mut().and_then(|d| d.project.items.get_mut(idx)) {
             it.name = name.to_string();

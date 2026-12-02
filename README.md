@@ -55,7 +55,15 @@ Add yourself to the serial group, then log out and back in:
   (`1`, `0`, or *Toggle* = `1-$`). Items are tied to the board's serial number, so the board
   must have been read. Items whose control was renamed or removed are listed under **Not on
   this board** to reassign or remove; items of other boards are kept. Connect to see which
-  row a pressed button is. Encoders come next.
+  row a pressed button is. Encoders come next. Renaming a control in Board Setup takes
+  its assignments along.
+  **Browse…** next to a command or dataref opens a picker: search by words, or browse by
+  aircraft and system. It uses the lists you load there: **Get HubHop list** downloads the
+  community list MobiFlight's own preset panel uses (named commands and datarefs for many
+  aircraft), and **Import X-Plane lists…** takes `Commands.txt` and `DataRefs.txt` copied
+  from `X-Plane 12/Resources/plugins` on the sim PC (every default path, with dataref types
+  and whether they can be set). The field also suggests matches while you type. Paths in no
+  list (add-on plugins) can still be typed.
 - **Outputs**: connect to the board, light outputs and show `88888888` on 7-segment
   displays. It uses the layout stored on the board.
 - **Update firmware…**: pick the MobiFlight Connector version your Windows PC runs (typed, or chosen

@@ -45,5 +45,9 @@ for flashing, `avrdude`.
 - Bench and editor logic must work through `BoardApi` so they can be tested with fakes.
 - `samples/` and `tests/fixtures/` are real MobiFlight files kept byte-for-byte
   (`-text` in `.gitattributes`); don't reformat them.
+- Keep the library core (`config/`, `xplane.rs`, `board/` protocol, defs and edit rules) free of Linux-only
+  assumptions, so it could later back a Windows tool (e.g. an MCP server for mainstream MobiFlight users).
+  No hard-coded `/dev/tty*` or `~/.cache` paths, shelling out to Unix tools, or `cfg(unix)`-only code there;
+  use crates such as `dirs` and `std::path`. Linux-specific bits (udev, avrdude, desktop launcher) stay at the edges.
 - Keep `cargo fmt --check` (max_width 120, see `rustfmt.toml`) and
   `cargo clippy --all-targets` clean.

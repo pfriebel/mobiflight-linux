@@ -10,8 +10,12 @@ use crate::board::device::Kind;
 use crate::board::edit::{self, NewKind, ENCODER_TYPES, LED_MODEL_MAX72XX};
 use crate::board::mfmc::ConfigDevice;
 use crate::config::{self, author, ItemKind};
+use crate::xplane::{self, PathKind};
 use eframe::egui::{self, Color32, RichText};
-use state::{App, Confirm, DeviceTest, InputView, Level, Live, Page, PortState, ProjectReplace, Replace};
+use state::{
+    App, Confirm, DeviceTest, InputView, Level, ListsState, Live, Page, PortState, ProjectReplace, Replace, Scope,
+    Suggestion,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -82,9 +86,29 @@ enum Action {
         action: Option<config::Action>,
     },
     RenameItem(usize, String),
+    /// A layout control was renamed: device index, old name, new name.
+    ControlRenamed(usize, String, String),
     ReassignItem(usize, String),
     RemoveItem(usize),
     MoveItemsHere(String),
+    // ---- X-Plane command / dataref picker ----
+    OpenPicker {
+        device: String,
+        event: String,
+        kind: PathKind,
+    },
+    ClosePicker,
+    PickerScope(Scope),
+    Pick,
+    /// Set an event's path (a suggestion was clicked).
+    SetPath {
+        device: String,
+        event: String,
+        kind: PathKind,
+        path: String,
+    },
+    FetchHubHop,
+    ImportListsDialog,
 }
 
 impl eframe::App for Gui {
@@ -109,6 +133,7 @@ impl eframe::App for Gui {
             }
         });
         firmware_window(ui.ctx(), app, &mut actions);
+        picker_window(ui.ctx(), app, &mut actions);
         confirm_dialog(ui.ctx(), app, &mut actions);
 
         for a in actions {
@@ -190,9 +215,30 @@ fn apply(app: &mut App, a: Action) {
         Action::SelectInput(d) => app.input = Some(d),
         Action::SetEvent { device, event, action } => app.set_button_event(&device, &event, action),
         Action::RenameItem(i, n) => app.rename_item(i, &n),
+        Action::ControlRenamed(i, old, new) => app.control_renamed(i, &old, &new),
         Action::ReassignItem(i, d) => app.reassign_item(i, &d),
         Action::RemoveItem(i) => app.remove_item(i),
         Action::MoveItemsHere(s) => app.move_board_items_here(&s),
+        Action::OpenPicker { device, event, kind } => app.open_picker(&device, &event, kind),
+        Action::ClosePicker => app.close_picker(),
+        Action::PickerScope(s) => app.set_picker_scope(s),
+        Action::Pick => app.pick(),
+        Action::SetPath {
+            device,
+            event,
+            kind,
+            path,
+        } => app.set_path(&device, &event, kind, &path),
+        Action::FetchHubHop => app.fetch_hubhop(),
+        Action::ImportListsDialog => {
+            let files = rfd::FileDialog::new()
+                .set_title("X-Plane's Commands.txt and DataRefs.txt (from X-Plane/Resources/plugins)")
+                .add_filter("X-Plane lists", &["txt"])
+                .pick_files();
+            if let Some(f) = files {
+                app.import_xplane_lists(f);
+            }
+        }
     }
 }
 
@@ -266,9 +312,11 @@ fn pages(ui: &mut egui::Ui, app: &mut App) {
             egui::FontSelection::Default,
             egui::Align::LEFT,
         );
-        let r = ui.add_sized(
-            [ui.available_width(), 56.0],
-            egui::Button::selectable(app.page == page, job),
+        // Left-aligned (the empty right text takes the spare width), so all titles line up.
+        let r = ui.add(
+            egui::Button::selectable(app.page == page, job)
+                .right_text("")
+                .min_size(egui::vec2(ui.available_width(), 56.0)),
         );
         if r.clicked() {
             app.page = page;
@@ -709,16 +757,20 @@ fn device_editor(ui: &mut egui::Ui, doc: &mut state::Doc, i: usize, actions: &mu
             }
         });
     });
-    let name_row = |ui: &mut egui::Ui, name: &mut String| {
+    // Renames are passed on so the project's assignments follow the control.
+    let name_row = |ui: &mut egui::Ui, name: &mut String, actions: &mut Vec<Action>| {
         ui.horizontal(|ui| {
             ui.label("Name");
-            ui.add(egui::TextEdit::singleline(name).desired_width(200.0));
+            let old = name.clone();
+            if ui.add(egui::TextEdit::singleline(name).desired_width(200.0)).changed() && *name != old {
+                actions.push(Action::ControlRenamed(i, old, name.clone()));
+            }
         });
     };
     ui.add_space(4.0);
     match dev {
         ConfigDevice::Button { name, pin } | ConfigDevice::Output { name, pin } => {
-            name_row(ui, name);
+            name_row(ui, name, actions);
             ui.add_space(4.0);
             pins.lists(ui, &mut [("Pin", pin)]);
         }
@@ -728,7 +780,7 @@ fn device_editor(ui: &mut egui::Ui, doc: &mut state::Doc, i: usize, actions: &mu
             pin_right,
             encoder_type,
         } => {
-            name_row(ui, name);
+            name_row(ui, name, actions);
             ui.horizontal(|ui| {
                 ui.label("Encoder type");
                 egui::ComboBox::from_id_salt("enc_type")
@@ -763,7 +815,7 @@ fn device_editor(ui: &mut egui::Ui, doc: &mut state::Doc, i: usize, actions: &mu
             brightness,
             num_modules,
         } => {
-            name_row(ui, name);
+            name_row(ui, name, actions);
             egui::Grid::new("led_fields")
                 .num_columns(2)
                 .spacing([8.0, 6.0])
@@ -1071,6 +1123,29 @@ fn inputs_page(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
         );
         return;
     };
+    app.ensure_lists();
+    let selected = app.input.clone();
+    // Suggestions and list checks for the selected button's paths (they need `app`).
+    let mut help: BTreeMap<String, PathHelp> = BTreeMap::new();
+    if let Some(dev) = &selected {
+        for event in author::BUTTON_EVENTS {
+            if let Some(a) = app.button_action(dev, event) {
+                let kind = if a.command {
+                    PathKind::Command
+                } else {
+                    PathKind::Dataref
+                };
+                help.insert(
+                    event.to_string(),
+                    PathHelp {
+                        suggestions: app.suggestions(&a.path, kind),
+                        known: app.path_known(&a.path),
+                    },
+                );
+            }
+        }
+    }
+    let no_lists = app.lists().is_some_and(|l| l.catalog.is_empty());
     // Activity dots only mean something for a test connection to this board.
     let live = app
         .live
@@ -1097,7 +1172,6 @@ fn inputs_page(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
     });
     ui.add_space(4.0);
     let project = &app.project.as_ref().expect("checked above").project;
-    let selected = app.input.clone();
 
     ui.columns(2, |cols| {
         let ui = &mut cols[0];
@@ -1118,7 +1192,7 @@ fn inputs_page(ui: &mut egui::Ui, app: &mut App, actions: &mut Vec<Action>) {
                     .iter()
                     .find(|r| Some(r.device.as_str()) == selected.as_deref())
                 {
-                    Some(r) if r.kind == Kind::Button => button_editor(ui, r, project, actions),
+                    Some(r) if r.kind == Kind::Button => button_editor(ui, r, project, &help, no_lists, actions),
                     Some(_) => {
                         ui.label(RichText::new("Encoders come in the next step.").weak());
                     }
@@ -1201,6 +1275,105 @@ fn item_input(project: &config::Project, idx: Option<usize>) -> Option<(&config:
     }
 }
 
+/// One control of the Inputs list as a clickable card: "Control: name", then what each
+/// event does. A green dot shows the control was just used on the board.
+fn input_card(
+    ui: &mut egui::Ui,
+    r: &state::InputRow,
+    input: Option<&config::Input>,
+    age: Option<f32>,
+    selected: bool,
+) -> egui::Response {
+    let v = ui.visuals().clone();
+    let mut card = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .corner_radius(8.0)
+        .begin(ui);
+    {
+        let ui = &mut card.content_ui;
+        ui.set_width(ui.available_width());
+        // "Control:" and "Action:" in one column, their values lined up beside it.
+        let caption = |ui: &mut egui::Ui, text: &str| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(62.0, 18.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(62.0);
+                    ui.label(RichText::new(text).weak());
+                },
+            );
+        };
+        ui.horizontal(|ui| {
+            caption(ui, "Control:");
+            ui.label(RichText::new(&r.device).strong().size(15.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let a = age.map_or(0.0, |s| (1.0 - s / 1.5).max(0.0));
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                if a > 0.0 {
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        5.0,
+                        Color32::from_rgb(40, 180, 70).gamma_multiply(0.3 + 0.7 * a),
+                    );
+                }
+                let kind = if r.kind == Kind::Button { "Button" } else { "Encoder" };
+                ui.label(RichText::new(kind).small().weak());
+            });
+        });
+        if !r.on_board {
+            ui.label(
+                RichText::new("not on the board yet: write the layout in Board Setup")
+                    .small()
+                    .color(v.warn_fg_color),
+            );
+        }
+        // One line per event; the first carries the "Action:" caption.
+        let lines: Vec<RichText> = match input {
+            Some(input) if !input.actions.is_empty() => input
+                .actions
+                .iter()
+                .map(|(event, a)| {
+                    let ev = event.strip_prefix("on").unwrap_or(event).to_lowercase();
+                    let what = if a.command {
+                        a.path.clone()
+                    } else {
+                        format!("{} = {}", a.path, a.expression)
+                    };
+                    RichText::new(format!("{ev}: {what}"))
+                })
+                .collect(),
+            _ if r.kind == Kind::Button => vec![RichText::new("not assigned").weak().italics()],
+            _ => vec![RichText::new("encoders can't be assigned yet").weak().italics()],
+        };
+        for (n, line) in lines.into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                caption(ui, if n == 0 { "Action:" } else { "" });
+                ui.add(egui::Label::new(line).truncate());
+            });
+        }
+    }
+    let rect = card.frame.outer_rect(card.content_ui.min_rect());
+    let id = ui.scope_id().with(("input_card", &r.device));
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    let resp = match input {
+        Some(i) => resp.on_hover_text(actions_summary(i)),
+        None => resp,
+    };
+    let (fill, stroke) = if selected {
+        (
+            v.selection.bg_fill.gamma_multiply(0.35),
+            egui::Stroke::new(1.5, v.selection.bg_fill),
+        )
+    } else if resp.hovered() {
+        (v.extreme_bg_color, v.widgets.hovered.bg_stroke)
+    } else {
+        (v.extreme_bg_color, v.widgets.noninteractive.bg_stroke)
+    };
+    card.frame = card.frame.fill(fill).stroke(stroke);
+    card.end(ui);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// The board's buttons and encoders, then items that lost their control, then other boards.
 fn input_list(
     ui: &mut egui::Ui,
@@ -1210,57 +1383,16 @@ fn input_list(
     selected: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
-    // Rows rather than a grid, so a long summary is cut off instead of widening the column.
-    const NAME_WIDTH: f32 = 130.0;
-    ui.horizontal(|ui| {
-        ui.add_space(18.0);
-        ui.add_sized([NAME_WIDTH, 18.0], egui::Label::new(RichText::new("Control").strong()));
-        ui.strong("Does in X-Plane");
-    });
     for r in &view.rows {
-        ui.horizontal(|ui| {
-            let age = live
-                .and_then(|l| l.activity.get(&r.device))
-                .map(|t| t.elapsed().as_secs_f32());
-            let a = age.map_or(0.0, |s| (1.0 - s / 1.5).max(0.0));
-            let (dot, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-            if a > 0.0 {
-                ui.painter().circle_filled(
-                    dot.center(),
-                    6.0,
-                    Color32::from_rgb(40, 180, 70).gamma_multiply(0.3 + 0.7 * a),
-                );
-            }
-            let button = r.kind == Kind::Button;
-            let name = if button {
-                RichText::new(&r.device)
-            } else {
-                RichText::new(&r.device).weak()
-            };
-            let sel = selected == Some(r.device.as_str());
-            if ui
-                .add_sized([NAME_WIDTH, 20.0], egui::Button::selectable(sel, name))
-                .clicked()
-            {
-                actions.push(Action::SelectInput(r.device.clone()));
-            }
-            if !r.on_board {
-                ui.colored_label(ui.visuals().warn_fg_color, "not on the board yet")
-                    .on_hover_text("write the layout in Board Setup so MobiFlight finds it");
-            }
-            match item_input(project, r.item) {
-                Some((_, input)) => {
-                    let text = actions_summary(input);
-                    ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
-                }
-                None if button => {
-                    ui.label(RichText::new("not assigned").weak());
-                }
-                None => {
-                    ui.label(RichText::new("encoder: next step").weak());
-                }
-            }
-        });
+        let input = item_input(project, r.item).map(|(_, i)| i);
+        let age = live
+            .and_then(|l| l.activity.get(&r.device))
+            .map(|t| t.elapsed().as_secs_f32());
+        let sel = selected == Some(r.device.as_str());
+        if input_card(ui, r, input, age, sel).clicked() {
+            actions.push(Action::SelectInput(r.device.clone()));
+        }
+        ui.add_space(6.0);
     }
     if view.rows.is_empty() {
         ui.label(RichText::new("This board has no buttons or encoders. Add them in Board Setup.").weak());
@@ -1329,7 +1461,21 @@ fn input_list(
 }
 
 /// Item name plus one block per button event (press, release).
-fn button_editor(ui: &mut egui::Ui, row: &state::InputRow, project: &config::Project, actions: &mut Vec<Action>) {
+/// What the path field of one event shows besides the path.
+struct PathHelp {
+    suggestions: Vec<Suggestion>,
+    /// In the loaded lists (`None`: no lists).
+    known: Option<bool>,
+}
+
+fn button_editor(
+    ui: &mut egui::Ui,
+    row: &state::InputRow,
+    project: &config::Project,
+    help: &BTreeMap<String, PathHelp>,
+    no_lists: bool,
+    actions: &mut Vec<Action>,
+) {
     let item = item_input(project, row.item);
     ui.horizontal(|ui| {
         ui.label("Button");
@@ -1360,8 +1506,422 @@ fn button_editor(ui: &mut egui::Ui, row: &state::InputRow, project: &config::Pro
     for event in author::BUTTON_EVENTS {
         ui.add_space(10.0);
         let current = item.and_then(|(_, i)| i.actions.get(event));
-        event_editor(ui, &row.device, event, current, actions);
+        event_editor(ui, &row.device, event, current, help.get(event), actions);
     }
+    if no_lists {
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new(
+                "Tip: Browse… finds commands and datarefs once the HubHop list or X-Plane's lists are loaded.",
+            )
+            .weak()
+            .small(),
+        );
+    }
+}
+
+/// Paths matching what is typed, floating under the field. Stays open while the pointer is
+/// over it, so a click lands even though the field loses focus on press.
+#[allow(clippy::too_many_arguments)]
+fn suggestion_popup(
+    ui: &mut egui::Ui,
+    field: &egui::Response,
+    device: &str,
+    event: &str,
+    kind: PathKind,
+    typed: &str,
+    suggestions: &[Suggestion],
+    actions: &mut Vec<Action>,
+) {
+    let id = field.id.with("suggest");
+    let dismissed_id = id.with("dismissed");
+    let over = ui
+        .data(|d| d.get_temp::<egui::Rect>(id))
+        .is_some_and(|r| ui.rect_contains_pointer(r));
+    if field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.data_mut(|d| d.insert_temp(dismissed_id, typed.to_string()));
+    }
+    let dismissed = ui.data(|d| d.get_temp::<String>(dismissed_id)).as_deref() == Some(typed);
+    if suggestions.is_empty() || dismissed || !(field.has_focus() || over) {
+        ui.data_mut(|d| d.remove::<egui::Rect>(id));
+        return;
+    }
+    let area = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(field.rect.left_bottom() + egui::vec2(0.0, 2.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(field.rect.width().max(380.0));
+                for s in suggestions {
+                    let mut text = egui::text::LayoutJob::default();
+                    RichText::new(&s.path).monospace().append_to(
+                        &mut text,
+                        ui.style(),
+                        egui::FontSelection::Default,
+                        egui::Align::LEFT,
+                    );
+                    if !s.label.is_empty() {
+                        RichText::new(format!("   {}", s.label)).weak().append_to(
+                            &mut text,
+                            ui.style(),
+                            egui::FontSelection::Default,
+                            egui::Align::LEFT,
+                        );
+                    }
+                    let b = egui::Button::selectable(false, text).truncate();
+                    if ui.add_sized([ui.available_width(), 20.0], b).clicked() {
+                        ui.data_mut(|d| d.insert_temp(dismissed_id, s.path.clone()));
+                        actions.push(Action::SetPath {
+                            device: device.to_string(),
+                            event: event.to_string(),
+                            kind,
+                            path: s.path.clone(),
+                        });
+                    }
+                }
+            });
+        });
+    ui.data_mut(|d| d.insert_temp(id, area.response.rect));
+}
+
+/// The window for finding a command or dataref: search, aircraft/system groups, results.
+fn picker_window(ctx: &egui::Context, app: &mut App, actions: &mut Vec<Action>) {
+    if app.picker.is_none() {
+        return;
+    }
+    app.refresh_picker();
+    let lists = app.lists().cloned();
+    let loading = matches!(app.lists, ListsState::Loading) || app.busy.as_deref().is_some_and(|b| b.contains("list"));
+    let failed = match &app.lists {
+        ListsState::Failed(e) => Some(e.clone()),
+        _ => None,
+    };
+    let project_count = app.project_paths().len();
+    let busy = app.busy.is_some();
+    let Some(p) = app.picker.as_mut() else { return };
+    let what = match p.kind {
+        PathKind::Command => "command",
+        PathKind::Dataref => "dataref",
+    };
+    let event = match p.event.as_str() {
+        "onPress" => "on press",
+        "onRelease" => "on release",
+        e => e,
+    };
+    let mut open = true;
+    egui::Window::new(format!("Choose a {what} for {} · {event}", p.device))
+        .id(egui::Id::unique("xplane_picker"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([980.0, 640.0])
+        .show(ctx, |ui| {
+            // Lists line.
+            ui.horizontal_wrapped(|ui| {
+                match &lists {
+                    Some(l) if !l.sources.is_empty() => {
+                        let text: Vec<String> = l
+                            .sources
+                            .iter()
+                            .map(|s| format!("{} {} ({} paths)", s.name, s.date, s.count))
+                            .collect();
+                        ui.label(RichText::new(format!("Lists: {}", text.join(" · "))).weak().small());
+                    }
+                    _ if loading => {
+                        ui.spinner();
+                        ui.label("Loading lists…");
+                    }
+                    _ => {
+                        ui.label(RichText::new("No lists yet.").strong());
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Import X-Plane lists…"))
+                        .on_hover_text(
+                            "Commands.txt and DataRefs.txt from X-Plane/Resources/plugins on the sim PC: \
+                             every default command and dataref of that X-Plane version",
+                        )
+                        .clicked()
+                    {
+                        actions.push(Action::ImportListsDialog);
+                    }
+                    let has_hubhop = lists
+                        .as_ref()
+                        .is_some_and(|l| l.sources.iter().any(|s| s.name == "HubHop"));
+                    let label = if has_hubhop {
+                        "Update HubHop list"
+                    } else {
+                        "Get HubHop list"
+                    };
+                    if ui
+                        .add_enabled(!busy, egui::Button::new(label))
+                        .on_hover_text(
+                            "the community list MobiFlight's preset panel uses: named commands and \
+                             datarefs for many aircraft (about 5 MB)",
+                        )
+                        .clicked()
+                    {
+                        actions.push(Action::FetchHubHop);
+                    }
+                });
+            });
+            if let Some(e) = &failed {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Search");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut p.text)
+                        .id_salt("picker_search")
+                        .hint_text("words from the name, path or description, e.g. landing light")
+                        .desired_width(420.0),
+                );
+                if ui.memory(|m| m.focused().is_none()) {
+                    r.request_focus();
+                }
+                if matches!(p.scope, Scope::Aircraft(ref a) if !xplane::is_generic(a)) {
+                    ui.checkbox(&mut p.with_generic, "with generic X-Plane paths")
+                        .on_hover_text("add-on aircraft use many of X-Plane's own sim/… commands and datarefs too");
+                }
+            });
+            ui.separator();
+
+            let bottom_h = 40.0;
+            let body_h = (ui.available_height() - bottom_h).max(120.0);
+            ui.horizontal_top(|ui| {
+                // Groups.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(260.0, body_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("picker_groups")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let total = lists.as_ref().map_or(0, |l| l.catalog.entries.len());
+                                if ui
+                                    .selectable_label(p.scope == Scope::All, format!("All paths ({total})"))
+                                    .clicked()
+                                {
+                                    actions.push(Action::PickerScope(Scope::All));
+                                }
+                                if ui
+                                    .selectable_label(
+                                        p.scope == Scope::Project,
+                                        format!("In this project ({project_count})"),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.push(Action::PickerScope(Scope::Project));
+                                }
+                                if let Some(l) = &lists {
+                                    let (generic, aircraft): (Vec<_>, Vec<_>) =
+                                        l.catalog.tree.iter().partition(|(a, _)| xplane::is_generic(a));
+                                    for (title, groups) in [("Aircraft", aircraft), ("Generic", generic)] {
+                                        if groups.is_empty() {
+                                            continue;
+                                        }
+                                        ui.add_space(6.0);
+                                        ui.label(RichText::new(title).small().weak());
+                                        for (a, systems) in groups {
+                                            group_tree(ui, &p.scope, a, systems, actions);
+                                        }
+                                    }
+                                }
+                            });
+                    },
+                );
+                ui.separator();
+                // Results.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), body_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("picker_results")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if p.hits.is_empty() {
+                                    ui.label(RichText::new(empty_hint(lists.is_some(), &p.text)).weak());
+                                }
+                                for path in &p.hits {
+                                    let entry = lists.as_ref().and_then(|l| l.catalog.get(path));
+                                    let chosen = p.chosen.as_deref() == Some(path.as_str());
+                                    let r = result_row(ui, path, entry, chosen);
+                                    if r.clicked() {
+                                        p.chosen = Some(path.clone());
+                                        p.index = 0;
+                                    }
+                                    if r.double_clicked() {
+                                        p.chosen = Some(path.clone());
+                                        actions.push(Action::Pick);
+                                    }
+                                }
+                                if p.total > p.hits.len() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Showing {} of {} matches. Type more words to narrow it down.",
+                                            p.hits.len(),
+                                            p.total
+                                        ))
+                                        .weak(),
+                                    );
+                                }
+                            });
+                    },
+                );
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                let entry = p
+                    .chosen
+                    .as_ref()
+                    .and_then(|c| lists.as_ref().and_then(|l| l.catalog.get(c)));
+                match &p.chosen {
+                    Some(c) => {
+                        ui.label(RichText::new(c).monospace().strong());
+                        if let Some(n) = entry.and_then(|e| e.array_len()) {
+                            ui.label("element");
+                            ui.add(egui::DragValue::new(&mut p.index).range(0..=n.saturating_sub(1)))
+                                .on_hover_text(format!("this dataref is an array of {n} values"));
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new("Click a result to choose it, double-click to use it.").weak());
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(p.chosen.is_some(), egui::Button::new("Use")).clicked() {
+                        actions.push(Action::Pick);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        actions.push(Action::ClosePicker);
+                    }
+                });
+            });
+        });
+    if !open {
+        actions.push(Action::ClosePicker);
+    }
+}
+
+fn empty_hint(have_lists: bool, text: &str) -> &'static str {
+    match (have_lists, text.trim().is_empty()) {
+        (false, _) => "Get the HubHop list or import X-Plane's lists (buttons above) to browse commands and datarefs.",
+        (true, true) => "Nothing here for this kind of event. Try another group or All paths.",
+        (true, false) => "No match. Try fewer words, another group, or All paths.",
+    }
+}
+
+/// An aircraft group with its systems (folded unless it or one of its systems is chosen).
+fn group_tree(
+    ui: &mut egui::Ui,
+    scope: &Scope,
+    aircraft: &str,
+    systems: &BTreeMap<String, usize>,
+    actions: &mut Vec<Action>,
+) {
+    let id = ui.make_persistent_id(("picker_group", aircraft));
+    let inside = matches!(scope, Scope::Aircraft(a) | Scope::System(a, _) if a == aircraft);
+    let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, inside);
+    let count: usize = systems.values().sum();
+    state
+        .show_header(ui, |ui| {
+            let sel = matches!(scope, Scope::Aircraft(a) if a == aircraft);
+            if ui.selectable_label(sel, format!("{aircraft} ({count})")).clicked() {
+                actions.push(Action::PickerScope(Scope::Aircraft(aircraft.to_string())));
+            }
+        })
+        .body(|ui| {
+            for (system, n) in systems {
+                let sel = matches!(scope, Scope::System(a, s) if a == aircraft && s == system);
+                if ui.selectable_label(sel, format!("{system} ({n})")).clicked() {
+                    actions.push(Action::PickerScope(Scope::System(aircraft.to_string(), system.clone())));
+                }
+            }
+        });
+}
+
+/// One result: name and groups, the path, the description. The whole row is clickable.
+fn result_row(ui: &mut egui::Ui, path: &str, entry: Option<&xplane::Entry>, chosen: bool) -> egui::Response {
+    let v = ui.visuals().clone();
+    let mut row = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .corner_radius(4.0)
+        .begin(ui);
+    {
+        let ui = &mut row.content_ui;
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let label = entry.map(|e| e.label.as_str()).filter(|l| !l.is_empty());
+            match label {
+                Some(l) => ui.label(RichText::new(l).strong()),
+                None => ui.label(RichText::new(path).monospace().strong()),
+            };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let groups = entry.map_or_else(
+                    || "in this project".to_string(),
+                    |e| {
+                        let mut g: Vec<String> = e
+                            .groups
+                            .iter()
+                            .map(|g| {
+                                format!(
+                                    "{} · {}",
+                                    g.aircraft.rsplit(" · ").next().unwrap_or(&g.aircraft),
+                                    g.system
+                                )
+                            })
+                            .collect();
+                        g.dedup();
+                        if g.len() > 2 {
+                            let more = g.len() - 2;
+                            g.truncate(2);
+                            g.push(format!("+{more}"));
+                        }
+                        g.join(", ")
+                    },
+                );
+                ui.add(egui::Label::new(RichText::new(groups).small().weak()).truncate());
+            });
+        });
+        if entry.is_some_and(|e| !e.label.is_empty()) {
+            ui.label(RichText::new(path).monospace().small());
+        }
+        if let Some(e) = entry {
+            let mut extra = vec![];
+            if !e.data_type.is_empty() {
+                extra.push(e.data_type.clone());
+            }
+            if e.writable == Some(false) {
+                extra.push("read-only".into());
+            }
+            let desc = match (e.description.is_empty(), extra.is_empty()) {
+                (true, true) => String::new(),
+                (true, false) => extra.join(", "),
+                (false, true) => e.description.clone(),
+                (false, false) => format!("{} ({})", e.description, extra.join(", ")),
+            };
+            if !desc.is_empty() {
+                ui.add(egui::Label::new(RichText::new(desc).weak().small()).truncate());
+            }
+        }
+    }
+    let rect = row.frame.outer_rect(row.content_ui.min_rect());
+    let resp = ui.interact(rect, ui.scope_id().with(("picker_row", path)), egui::Sense::click());
+    let fill = if chosen {
+        v.selection.bg_fill.gamma_multiply(0.35)
+    } else if resp.hovered() {
+        v.widgets.hovered.weak_bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    row.frame = row.frame.fill(fill);
+    row.end(ui);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn event_editor(
@@ -1369,6 +1929,7 @@ fn event_editor(
     device: &str,
     event: &str,
     current: Option<&config::Action>,
+    help: Option<&PathHelp>,
     actions: &mut Vec<Action>,
 ) {
     let title = match event {
@@ -1420,18 +1981,49 @@ fn event_editor(
             } else {
                 "sim/cockpit2/switches/landing_lights_on"
             };
-            if ui
-                .add(
+            let kind = if a.command {
+                PathKind::Command
+            } else {
+                PathKind::Dataref
+            };
+            ui.horizontal(|ui| {
+                let field = ui.add(
                     egui::TextEdit::singleline(&mut path)
                         .id_salt(("path", event))
                         .hint_text(hint)
                         .desired_width(320.0),
-                )
-                .changed()
-            {
-                actions.push(set(Some(config::Action { path, ..a.clone() })));
-            }
+                );
+                if field.changed() {
+                    actions.push(set(Some(config::Action {
+                        path: path.clone(),
+                        ..a.clone()
+                    })));
+                }
+                if ui
+                    .button("Browse…")
+                    .on_hover_text("search and browse X-Plane commands and datarefs")
+                    .clicked()
+                {
+                    actions.push(Action::OpenPicker {
+                        device: device.to_string(),
+                        event: event.to_string(),
+                        kind,
+                    });
+                }
+                if let Some(h) = help {
+                    suggestion_popup(ui, &field, device, event, kind, &a.path, &h.suggestions, actions);
+                }
+            });
             ui.end_row();
+            if help.is_some_and(|h| h.known == Some(false)) && !a.path.trim().is_empty() {
+                ui.label("");
+                ui.label(
+                    RichText::new("not in the loaded lists: fine for add-on paths, but check the spelling")
+                        .weak()
+                        .small(),
+                );
+                ui.end_row();
+            }
             if !a.command {
                 ui.label("Value");
                 ui.horizontal(|ui| {
