@@ -38,11 +38,13 @@ Add yourself to the serial group, then log out and back in:
   options and one pin list per pin, taken from the board's real pins, with analog pins under
   their board labels (`A0`…; the Nano's A6/A7 are analog-only and not offered). Pins used by
   another control are grey but can still be picked; a warning then names the other control.
+  **Swap left and right pins** fixes an encoder that counts the wrong way.
   Conflicts, pins the board doesn't have, device limits and the EEPROM size are checked as
   you type. Under the editor, **Test on the board** checks the selected control on the
   real board once it is stored there as shown: a button or encoder lights up and lists its
   latest events, an output can be switched on, a 7-segment module shows `8888` with a
-  brightness slider. The test connection comes back by itself after writing. Along the bottom: open and save `.mfmc` files (the format MobiFlight Connector
+  brightness slider. Editing the control under test ends the test connection; it comes back by itself after
+  writing. Along the bottom: open and save `.mfmc` files (the format MobiFlight Connector
   uses), start a new layout, **Write to board** (stores the layout and reads it back to
   verify it) and **Update firmware…**.
 - **Inputs** / **Outputs**: connect to the board, watch button and encoder events, light

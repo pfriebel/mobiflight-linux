@@ -19,7 +19,7 @@ real files or fakes only; **inferred** = written from documentation or guesswork
 | Board auto-detect | verified | Linux, `/dev/ttyUSB0` found by USB id; FTDI/CH340 ids are shared by Nano/Uno/Mega, so the type comes from the firmware |
 | GUI: detect + read board | verified | Linux, `adf` board: found on `/dev/ttyUSB0` at startup, layout and pin map match `samples/adf.mfmc` |
 | GUI: live test | verified | Linux, `adf` board: connects, lists the stored devices, the newly written A3 button shows its events, and the 7-segment toggles light and blank both MAX7219 modules |
-| GUI: per-control test (Board Setup pane) | partly | Linux, `Test Nano`: connects from the pane, waits for the selected button, and switches to "write first" when its pin is edited. user tested several controls on hardware; the reconnect after a write not confirmed |
+| GUI: per-control test (Board Setup pane) | partly | Linux, `Test Nano`: connects from the pane, waits for the selected button, and switches to "write first" when its pin is edited. User tested several controls on hardware, including a MAX7219 7-segment (DIN 6, CS 7, CLK 8) showing 8888. The reconnect after a write not confirmed |
 | GUI: hotplug (replug while open) | verified | Linux, Nano: replugged while the GUI was open, recognised again automatically. Fakes cover the retry while it boots and that edits are kept |
 | GUI: write layout | verified | see `board-write` |
 | GUI: flash firmware | verified | Linux, fresh Nano clone: reset firmware installed (board then not recognised as MobiFlight), then MobiFlight 3.1.4 flashed and read back |

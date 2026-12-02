@@ -6,7 +6,7 @@ use crate::board::defs::{self, PortCandidate};
 use crate::board::device::Kind;
 use crate::board::edit::{self, NewKind, Problem};
 use crate::board::flash::{self, FlashOpts, Release};
-use crate::board::mfmc::BoardConfig;
+use crate::board::mfmc::{BoardConfig, ConfigDevice};
 use crate::board::{bench, layout, Board, BoardApi, BoardEvent, BoardInfo};
 use crate::config::InputKind;
 use anyhow::{anyhow, Result};
@@ -245,6 +245,8 @@ pub struct App {
     identify: BTreeMap<String, (Instant, u32)>,
     /// Time a freshly plugged board gets to boot (and udev to set permissions) before it is read.
     pub identify_delay: Duration,
+    /// Selected control while it was testable, to notice an edit that makes it untestable.
+    testable: Option<usize>,
 }
 
 /// Background identification attempts per plugged-in board before it counts as not MobiFlight.
@@ -281,6 +283,7 @@ impl App {
             resume_live: false,
             identify: BTreeMap::new(),
             identify_delay: Duration::from_millis(1500),
+            testable: None,
         };
         app.downloaded = app.ops.downloaded_releases();
         // The newest download is most likely the version used on Windows.
@@ -314,6 +317,28 @@ impl App {
             self.scan();
         }
         self.identify_next();
+        self.drop_stale_test();
+    }
+
+    /// Editing the control under test so it no longer matches the board ends the test
+    /// connection; it comes back after the next write. Selecting another control doesn't.
+    fn drop_stale_test(&mut self) {
+        let test = self.device_test();
+        if matches!(test, Some(DeviceTest::Ready { .. })) {
+            self.testable = self.device;
+            return;
+        }
+        let edited = self.testable.is_some() && self.testable == self.device;
+        self.testable = None;
+        if edited && self.live.is_some() && matches!(test, Some(DeviceTest::Unavailable(_))) {
+            if let Some(l) = self.live.take() {
+                self.resume_live = true;
+                self.info(format!(
+                    "disconnected from {}: the control changed; write to board to test again",
+                    l.port
+                ));
+            }
+        }
     }
 
     /// Reads the next plugged-in board that is due, without touching the layout being edited.
@@ -648,6 +673,17 @@ impl App {
         if i < d.cfg.devices.len() {
             d.cfg.devices.remove(i);
             self.device = (!d.cfg.devices.is_empty()).then(|| i.min(d.cfg.devices.len() - 1));
+        }
+    }
+
+    /// Exchanges an encoder's left and right pins (it counts the wrong way otherwise).
+    pub fn swap_encoder_pins(&mut self, i: usize) {
+        let Some(d) = &mut self.doc else { return };
+        if let Some(ConfigDevice::Encoder {
+            pin_left, pin_right, ..
+        }) = d.cfg.devices.get_mut(i)
+        {
+            std::mem::swap(pin_left, pin_right);
         }
     }
 
@@ -1260,7 +1296,7 @@ mod tests {
 
         // Edited but not written: no test.
         let i = app.device.unwrap();
-        if let crate::board::mfmc::ConfigDevice::Button { pin, .. } = &mut app.doc.as_mut().unwrap().cfg.devices[i] {
+        if let ConfigDevice::Button { pin, .. } = &mut app.doc.as_mut().unwrap().cfg.devices[i] {
             *pin = 17;
         }
         assert!(matches!(app.device_test(), Some(DeviceTest::Unavailable(_))));
@@ -1355,5 +1391,58 @@ mod tests {
         settle(&mut app);
         assert!(app.selected_info().is_some());
         assert!(app.live.is_none(), "an unplugged board isn't reconnected unasked");
+    }
+
+    #[test]
+    fn swapping_encoder_pins() {
+        let (mut app, _) = app();
+        select(&mut app, "encVOR2");
+        let i = app.device.unwrap();
+        let pins = |app: &App| edit::pins(&app.doc.as_ref().unwrap().cfg.devices[i]);
+        let before = pins(&app);
+        app.swap_encoder_pins(i);
+        let after = pins(&app);
+        assert_eq!((after[0].0, after[1].0), (before[1].0, before[0].0));
+        assert!(app.doc.as_ref().unwrap().differs_from_board());
+        // Other devices are left alone.
+        select(&mut app, "xrf");
+        let j = app.device.unwrap();
+        let button = app.doc.as_ref().unwrap().cfg.devices[j].clone();
+        app.swap_encoder_pins(j);
+        assert_eq!(app.doc.as_ref().unwrap().cfg.devices[j], button);
+    }
+
+    #[test]
+    fn editing_the_tested_control_disconnects_until_written() {
+        let (mut app, _) = app();
+        app.connect_live();
+        app.wait();
+        select(&mut app, "xrf");
+        app.tick();
+        assert!(app.live.is_some());
+
+        // Selecting a control that isn't testable is not an edit.
+        app.add_device(NewKind::Button);
+        app.tick();
+        assert!(app.live.is_some());
+
+        select(&mut app, "xrf");
+        app.tick();
+        let i = app.device.unwrap();
+        if let ConfigDevice::Button { pin, .. } = &mut app.doc.as_mut().unwrap().cfg.devices[i] {
+            *pin = 17;
+        }
+        app.tick();
+        assert!(app.live.is_none());
+        assert!(app.busy.is_none(), "no reconnect before writing");
+
+        let last = app.doc.as_ref().unwrap().cfg.devices.len() - 1;
+        app.remove_device(last);
+        select(&mut app, "xrf");
+        app.request_write();
+        app.answer(true);
+        app.wait();
+        app.wait();
+        assert!(app.live.is_some(), "the test connection is back after the write");
     }
 }

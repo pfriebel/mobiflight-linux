@@ -54,6 +54,8 @@ enum Action {
     Add(NewKind),
     Remove(usize),
     Move(usize, isize),
+    /// Swap an encoder's left and right pins.
+    SwapPins(usize),
     SelectDevice(usize),
     Write,
     Connect,
@@ -131,6 +133,7 @@ fn apply(app: &mut App, a: Action) {
         Action::Add(k) => app.add_device(k),
         Action::Remove(i) => app.remove_device(i),
         Action::Move(i, d) => app.move_device(i, d),
+        Action::SwapPins(i) => app.swap_encoder_pins(i),
         Action::SelectDevice(i) => app.device = Some(i),
         Action::Write => app.request_write(),
         Action::Connect => app.connect_live(),
@@ -615,8 +618,9 @@ fn device_editor(ui: &mut egui::Ui, doc: &mut state::Doc, i: usize, actions: &mu
     let def = doc.def.clone();
     let n = doc.cfg.devices.len();
     let dev = &mut doc.cfg.devices[i];
+    let scroll_key = egui::Id::unique("pin_lists_device");
     let scroll = ui.data_mut(|d| {
-        let key = egui::Id::unique("pin_lists_device");
+        let key = scroll_key;
         let changed = d.get_temp::<usize>(key) != Some(i);
         d.insert_temp(key, i);
         changed
@@ -689,6 +693,17 @@ fn device_editor(ui: &mut egui::Ui, doc: &mut state::Doc, i: usize, actions: &mu
                     });
             });
             ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Swap left and right pins")
+                    .on_hover_text("for an encoder that counts the wrong way: exchanges the two pins")
+                    .clicked()
+                {
+                    actions.push(Action::SwapPins(i));
+                    // Bring the swapped pins into view in both lists.
+                    ui.data_mut(|d| d.remove::<usize>(scroll_key));
+                }
+            });
             pins.lists(ui, &mut [("Left pin", pin_left), ("Right pin", pin_right)]);
         }
         ConfigDevice::LedModule {
